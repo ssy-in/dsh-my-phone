@@ -280,20 +280,32 @@ function applyBody(ctx) {
   let tunnelRetryAt = 0
   let tunnelRetryCount = 0
   let tunnelRestarting = false
+  let tunnelDownSince = null
+  let tunnelOutageReported = false
   const tunnelGuard = setInterval(async () => {
     const s = state.settings
     if (!s.tunnelEnabled || !gate.publicPort) {
       tunnelRetryCount = 0
       tunnelRetryAt = 0
+      tunnelDownSince = null
+      tunnelOutageReported = false
       return
     }
     const phase = tunnel.status.phase
-    if (phase === 'running' || phase === 'starting' || tunnelRestarting) {
+    if (phase === 'running') {
       tunnelRetryCount = 0
       tunnelRetryAt = 0
+      tunnelDownSince = null
+      tunnelOutageReported = false
       return
     }
-    if (Date.now() < tunnelRetryAt) return
+    const now = Date.now()
+    tunnelDownSince ??= now
+    if (!tunnelOutageReported && now - tunnelDownSince >= 60_000) {
+      tunnelOutageReported = true
+      gate.noteEvent?.('tunneloutage', '外网通道已持续 1 分钟未连上，仍在尝试恢复')
+    }
+    if (phase === 'starting' || tunnelRestarting || now < tunnelRetryAt) return
     tunnelRestarting = true
     try {
       tunnelRetryCount += 1
@@ -305,6 +317,8 @@ function applyBody(ctx) {
         gate.noteEvent?.('tunnel', `外网通道已重新连上：${hostOf(tunnel.url)}（地址换过的话手机重新扫一次，不用重新信任）`)
         tunnelRetryCount = 0
         tunnelRetryAt = 0
+        tunnelDownSince = null
+        tunnelOutageReported = false
       }
     } catch (err) {
       log.error('[dsh-my-phone] 外网通道重连失败', err)
@@ -387,10 +401,9 @@ function applyBody(ctx) {
     if (base && !/^(sessions?|\.dsh|home|root|workspace|tmp)$/i.test(base)) return base
     return '未命名会话'
   }
-  // 正在跑的轮次：turn/start 记下，turn/end 清掉；超过 5 分钟提醒一次
+  // 正在跑的轮次：turn/start 记下，turn/end 清掉；超过 5 分钟提醒一次。
   const runningTurns = new Map()
   const ctxWarned = new Map() // sid -> 已经提醒到的那一档（0.8/0.9/0.95）
-  const toolLoggedAt = new Map()
 
   const contextRatio = (session) => {
     try {
@@ -424,22 +437,6 @@ function applyBody(ctx) {
             (s && s.meta && s.meta.mode) ||
             '',
         )
-      // 同一会话的重试提醒节流。v1.8.40：30 秒 → 3 分钟。
-      // 用户反馈「重试提示太频繁」：一个卡住的长任务每 30 秒响一轮 P1，太吵。
-      const retryAt = new Map()
-      // v1.8.40：重试提醒延后 1.5 秒再发，中间如果等到了 turn/end = aborted
-      // （你自己按了停止），就整条取消 —— 手动停止不是「正在重试」。
-      // 事件顺序是 assistant/attempt → turn/end，所以只能延后发、事后撤销。
-      const retryPending = new Map()
-      const RETRY_HOLD_MS = 1500
-      const RETRY_MERGE_MS = 180_000
-      const cancelRetryNotice = (sid) => {
-        const p = retryPending.get(sid)
-        if (!p) return false
-        if (p.timer) clearTimeout(p.timer)
-        retryPending.delete(sid)
-        return true
-      }
       const off = ctx.on('session/event', (session, event) => {
         try {
           if (!event) return
@@ -474,16 +471,22 @@ function applyBody(ctx) {
             const before = modeOf.get(lastSid) || ''
             const now2 = modeOf.get(sid) || ''
             if (before && now2 && before !== now2) {
-              gate.noteAlert?.('plan', `切换到了 【${title}】，当前是${modeLabel(now2)}`, { ref: `mode:${sid}` })
-              gate.noteEvent?.('plan', `会话切换：【${title}】 是 ${now2} 模式（上一个会话是 ${before}）`)
+              gate.noteEvent?.('plan', `会话切换：【${title}】 是${modeLabel(now2)}（上一会话是${modeLabel(before)}）`)
             }
           }
           if (sid) lastSid = sid
           if (event.type === 'turn/start') {
-            runningTurns.set(sid, { at: Date.now(), title, warned: false })
+            runningTurns.set(sid, { turn: evf('turn'), at: Date.now(), title, warned: false, hadStep: false, failedStep: undefined, retryAt: null })
+            return
+          }
+          if (event.type === 'step/start') {
+            const running = runningTurns.get(sid)
+            if (running && running.turn === evf('turn')) running.hadStep = true
             return
           }
           if (event.type === 'turn/end') {
+            const running = runningTurns.get(sid)
+            if (running && running.turn !== evf('turn')) return
             runningTurns.delete(sid)
             // v1.8.29：这一轮结束了，它之前报的「等授权」一定已经被答掉了（宿主答完才继续跑），
             // 一次清干净，否则「等授权」会越堆越多、红点归不了零。
@@ -498,16 +501,11 @@ function applyBody(ctx) {
             //   forked                → 分叉会话，不是失败
             const rkind = String((reason && reason.kind) || '')
             const stopped = rkind === 'aborted' || rkind === 'interrupted'
-            const forked = rkind === 'forked'
-            const bad = Boolean((rkind && !stopped && !forked && rkind !== 'completed') || err)
+            const bad = rkind === 'error' || rkind === 'blocked' || rkind === 'max-tokens'
             if (stopped) {
-              // 手动停止不是「正在重试」：把还在等发的那条重试提示撤掉
-              cancelRetryNotice(sid)
               gate.noteEvent?.('turnstop', `【${title}】 这一轮被停止了`)
             } else if (bad) {
               const why = String(rkind || err || '未知原因')
-              // v1.2.3：会话失败也弹气泡（P1 橙），消息中心同样记一条 P1
-              gate.noteAlert?.('warn', `【${title}】 这一轮失败了`, { ref: `turnfail:${sid}` })
               gate.noteEvent?.('turnfail', `【${title}】 这一轮失败：${why}`)
             }
             // 上下文用到 90% / 95% 时各提醒一次（压缩后会重置）。
@@ -526,15 +524,9 @@ function applyBody(ctx) {
             // v1.8.24：这里原来会记一条「重试后已恢复正常」。用户要求去掉 ——
             // 重试成功了就等于没出事，再弹一条只会让人白紧张一次（手机震了，
             // 打开一看「已恢复」）。retry 现在只表示「正在重试」这一种含义。
-            // 注意不要清 retryAt：它同时是「正在重试」那条提示的 30 秒节流阀，
-            // 每轮完成就清掉会让同一轮里重复提示。
-            // 每轮完成都记一条（P2 最近动态），同一会话 30 秒内只记一次
-            const lastOk = toolLoggedAt.get(`ok:${sid}`) || 0
-            const okNow = Date.now()
-            if (okNow - lastOk > 30_000) {
-              toolLoggedAt.set(`ok:${sid}`, okNow)
-              gate.noteEvent?.('turnok', `【${title}】 完成了一轮`)
-            }
+            // 宿主也会把没有执行任何步骤的空轮次标为 completed。
+            if (rkind !== 'completed' || err || !running?.hadStep) return
+            gate.noteEvent?.('turnok', `【${title}】 完成了一轮`)
             const device = gate.lastActiveDevice?.(90_000)
             if (!device) return // 这一轮是在电脑上敲的，不打扰
             const name = device.note || device.label || '手机'
@@ -579,29 +571,20 @@ function applyBody(ctx) {
             else if (callId) gate.clearAlertRef?.(`ask:${callId}`)
             return
           }
-          // 上下文压缩：长会话会先整理再继续，这期间界面看着像卡住，给个气泡说明
           if (event.type === 'compaction/start') {
-            gate.noteAlert?.('compaction', `【${title}】 正在整理上下文...`, { ref: `compact:${sid}`, sticky: true })
             gate.noteEvent?.('compaction', `【${title}】 开始整理上下文`)
             return
           }
           if (event.type === 'compaction/end' || event.type === 'compaction/summary') {
-            // 压缩完上下文变短，提醒档位重置，下次再到 80% 还能提醒
             ctxWarned.delete(sid)
-            gate.clearAlertRef?.(`compact:${sid}`)
             return
           }
           if (event.type === 'compaction/summary-error') {
-            gate.noteAlert?.('warn', `【${title}】 上下文压缩出错`, { ref: `compact:${sid}` })
-            gate.noteEvent?.('error', `【${title}】 上下文压缩出错`)
+            gate.noteEvent?.('compaction', `【${title}】 上下文压缩出错`)
             return
           }
-          // 模式变了：权限 / 沙箱 / 审批 / 计划 / 模型，任意一个动就弹一句「当前 XX 模式：yy」。
-          // 故意不给 ref：给 ref 的行会被复用得同一个 seq，前端就认不出「又变了一次」而不弹气泡。
-          // 连点刷新同一个旋钮时靠 noteAlert 自带的 5 秒同类合并兜住，不会刷屏。
           const mode = describeMode(event)
           if (mode) {
-            gate.noteAlert?.('mode', `【${title}】 当前${mode.key}：${mode.label}`)
             gate.noteEvent?.('mode', `【${title}】 的${mode.key}改为「${mode.label}」`)
             return
           }
@@ -610,32 +593,13 @@ function applyBody(ctx) {
             gate.noteEvent?.('model', `【${title}】 模型不可用`)
             return
           }
-          // 一次尝试没产出（失败 / 被取消 / 流断了）就落一条 assistant/attempt，
-          // 多数情况下紧接着会自动重试 —— 给它一句「正在重试」。
-          //
-          // v1.8.40：这条事件**分不清是出错还是你按了停止**（两者都落 attempt），
-          // 所以先攒着、等 1.5 秒：这期间要是来了 turn/end = aborted，就整条撤掉
-          // （手动停止不是「正在重试」）。同一会话 3 分钟内最多提示一次，
-          // 中间的多次尝试并成一条「已重试 N 次」。
           if (event.type === 'assistant/attempt') {
-            const now = Date.now()
-            const cur = retryPending.get(sid) || { count: 0, firstAt: now, timer: 0 }
-            cur.count += 1
-            if (cur.timer) clearTimeout(cur.timer)
-            cur.timer = setTimeout(() => {
-              retryPending.delete(sid)
-              try {
-                const last = retryAt.get(sid) || 0
-                if (Date.now() - last <= RETRY_MERGE_MS) return
-                retryAt.set(sid, Date.now())
-                const times = cur.count
-                const tail = times > 1 ? `已重试 ${times} 次` : '正在重试'
-                gate.noteAlert?.('warn', `【${title}】 ${tail}...`, { ref: `retry:${sid}` })
-                gate.noteEvent?.('retry', `【${title}】 的一次尝试没成功，${tail}`)
-              } catch {}
-            }, RETRY_HOLD_MS)
-            if (cur.timer && cur.timer.unref) cur.timer.unref()
-            retryPending.set(sid, cur)
+            const running = runningTurns.get(sid)
+            const step = evf('step')
+            if (running && running.turn === evf('turn') && Number.isInteger(step)) {
+              running.failedStep = step
+              gate.noteEvent?.('attempt', `【${title}】 一次模型请求尝试未完成`)
+            }
             return
           }
           if (event.type === 'session/create') {
@@ -653,7 +617,34 @@ function applyBody(ctx) {
     }
   })()
 
-  // 宿主层错误（上游 500、连接断开之类）：会话事件里看不到，但 agent/error 一定有
+  // 宿主决定重试后会以相同 turn / step 再进入 agent/request。
+  // 只旁听请求配置完成，原样传递配置和异常。
+  const disposeRetryWatch = (() => {
+    try {
+      const off = ctx.on('agent/request', async ({ agent, turn, step, signal }, next) => {
+        const config = await next()
+        try {
+          const session = agent?.session
+          const running = runningTurns.get(String(session?.id || ''))
+          if (signal?.aborted || !running || running.turn !== turn || running.failedStep !== step || !Number.isInteger(step)) return config
+          running.failedStep = undefined
+          const now = Date.now()
+          if (running.retryAt === null || now - running.retryAt >= 180_000) {
+            running.retryAt = now
+            gate.noteEvent?.('retry', `【${sessionTitleOf(session)}】 正在重试模型请求`)
+          }
+        } catch {
+          /* 通知失败不影响请求 */
+        }
+        return config
+      })
+      return typeof off === 'function' ? off : () => {}
+    } catch {
+      return () => {}
+    }
+  })()
+
+  // 宿主层错误留日志，最终失败由 turn/end 统一通知。
   const disposeAgentError = (() => {
     try {
       const off = ctx.on('agent/error', (payload) => {
@@ -662,8 +653,7 @@ function applyBody(ctx) {
           const session = (agent && agent.session) || null
           const title = sessionTitleOf(session) || '某个会话'
           const msg = String((payload && payload.error && (payload.error.message || payload.error)) || '未知错误').slice(0, 120)
-          gate.noteAlert?.('warn', `【${title}】 出错了`, { ref: `agenterr:${session && session.id}` })
-          gate.noteEvent?.('turnfail', `【${title}】 出错：${msg}`)
+          gate.noteEvent?.('agenterror', `【${title}】 出错：${msg}`)
         } catch {
           /* 通知失败不影响对话 */
         }
@@ -723,6 +713,7 @@ function applyBody(ctx) {
       disposeTurnWatch()
       disposeApprovalWatch()
       disposeAgentError()
+      disposeRetryWatch()
     } catch {
       /* 已经释放过 */
     }

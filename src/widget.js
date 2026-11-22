@@ -275,7 +275,7 @@ var bubbleBusyTimer = 0
     }
   }
 
-  // 气泡音：按优先级 P0 五声长音 / P1 三声 / P2 两声
+  // 气泡音：按优先级 P0 五声长音 / P1 三声 / P2 一声
   function playLevel(level) {
     var s = sound()
     if (!s.bubble) return
@@ -695,7 +695,7 @@ var bubbleBusyTimer = 0
   // 认不出才退回级别文案。
   var KIND_TAG = {
     join: '新连接',
-    tunnel: '外网通道',
+    tunneloutage: '外网连接异常',
     autooff: '入口自动关闭',
     entry: '入口变更',
     turnfail: '这一轮失败',
@@ -903,8 +903,6 @@ var bubbleBusyTimer = 0
   }
 
   function bubbleCandidates() {
-    // 技术类事件的级别：出问题了才给 P1（橙），其余一律 P2（青）。
-    var TECH_LEVEL = { error: 1, upstream: 1 }
     var out = []
     var list = feedItems()
     list = list.slice().sort(function (a, b) {
@@ -931,26 +929,7 @@ var bubbleBusyTimer = 0
         text: it.text,
       })
     }
-    // v1.8.30：这里原来写死 data，手机端 data 为 null → 技术动态一条都进不了气泡队列
-    var src = data || remote
-    var tech = src && src.feed && Array.isArray(src.feed.tech) ? src.feed.tech : []
-    for (var j = 0; j < tech.length; j++) {
-      var t = tech[j]
-      if (!t || !t.text) continue
-      if (bubbleSilent(t.kind)) continue
-      out.push({
-        key: itemKey('t', t),
-        at: t.at,
-        kind: t.kind,
-        // v1.8.35：技术类事件以前一律按 P2（蓝色「新消息」）算 —— 于是「出错了」
-        // 「上游不通」这种真出问题的也弹成最不紧急的蓝色。这里按种类给真实级别：
-        // 出错/上游不通算 P1（橙色），其余技术动态仍是 P2。
-        level: TECH_LEVEL[t.kind] == null ? 2 : TECH_LEVEL[t.kind],
-        pending: false,
-        tech: true,
-        text: t.text,
-      })
-    }
+    // 技术动态只留在日志。需要提醒的事件由 gate 分类到人工消息。
     // 兜底：feed 还没准备好（老存档、gate 抽风、只读快照）时，
     // 用 approvals / notices 顶上，免得一条路走死、永远等不到一次气泡
     if (!out.length) {
@@ -1093,9 +1072,6 @@ var bubbleBusyTimer = 0
       // 「会话完成响 5 声」。现在只响一条，声音和「最该被听见的那件事」对齐。
       var lvNew = fresh[m].level == null ? 2 : Number(fresh[m].level)
       if (!isFinite(lvNew) || lvNew < 0) lvNew = 2
-      // v1.8.46：完成一轮现在是 P0（金色卡、气泡停 10 秒），但它**不需要你动手** ——
-      // 声音只轻响一声，不然每轮收尾都是一串五声上行，听着像有急事。
-      if (fresh[m].kind === 'turnok' && lvNew === 0) lvNew = 2
       if (chimeLv < 0 || lvNew < chimeLv) chimeLv = lvNew
     }
     if (chimeLv >= 0) playLevel(chimeLv)
@@ -2380,9 +2356,7 @@ var bubbleBusyTimer = 0
       return out
     }
 
-    // 技术动态：「会话名 正在用 工具」、401 扫描、上游 503 这类。
-    // v1.8.24：「正在用工具」这种高频事件不再弹气泡（只在这儿列着），
-    // 其余技术动态仍然弹；都不进红点（红点只算要人判断的）。
+    // 技术动态只展示在日志页，不进入气泡队列或红点。
     function techRows() {
       // v1.8.29：手机端快照在 remote 里，data 为 null —— 这里也要认 remote
       var src = data || remote
@@ -2489,7 +2463,7 @@ var bubbleBusyTimer = 0
         rOut.push(h('div', { class: 'dmp-hint', text: '这台电脑上一共 ' + (remote.devices || 0) + ' 台设备连着。' }))
         // v1.8.32：高级页不再堆消息（消息/日志 已单独一页），这里只留设置项。
         // 音效设置是手机本地偏好（localStorage），电脑端与手机端各存各的，可以直接在这里操作。
-        rOut.push(h4i('音效', '只是提示音，不影响连接：滑入滑出、按下松手各一声短音；气泡音按优先级 P0 五声 / P1 三声 / P2 两声。'))
+        rOut.push(h4i('音效', '只是提示音，不影响连接：滑入滑出、按下松手各一声短音；气泡音按优先级 P0 五声 / P1 三声 / P2 一声。'))
         soundRows().forEach(function (n) {
           rOut.push(n)
         })

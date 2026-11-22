@@ -455,7 +455,7 @@ for (let i = 0; i < 8; i++) {
   runTimers('timeout')
   await tick()
 }
-check('技术动态也会弹气泡（v1.8.24：只有「正在用工具」这类高频的不弹）', bubble.textContent.includes('连不上本机 DSH') || bubble.textContent.includes('正在用 Read'), bubble.textContent.slice(0, 60))
+check('技术动态能查看，但关闭面板后也不弹气泡', panelText.includes('连不上本机 DSH') && !bubble.textContent.includes('连不上本机 DSH') && !bubble.textContent.includes('正在用 Read'))
 // 高级页只剩设置项，不再堆消息
 if (backEl) el.dispatch('click')
 await tick()
@@ -752,7 +752,7 @@ check('标签是「等授权」而不是「新连接」', bubble.textContent.inc
     runTimers('timeout')
     await tick()
   }
-  check('技术类「出错」弹的是「出错了」而不是泛泛的「新消息」', bubble.textContent.includes('出错了'), bubble.textContent.slice(0, 50))
+  check('上下文整理错误只留日志', !bubble.textContent.includes('上下文压缩出错'), bubble.textContent.slice(0, 50))
 }
 
 // 9e. v1.8.36：所有会响声音的气泡都自动消失（不再需要手点），只是按等级停不同时长
@@ -1521,7 +1521,7 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
   const got20 = audioLog.slice(a0)
   check('完成一轮的气泡弹出来了', bubble.style.opacity === '1', bubble.style.opacity)
   check('完成一轮的气泡底色是米金，不是死白', /#fff9ec/i.test(bubble.style.backgroundCSS || bubble.style.cssText || ''), bubble.style.cssText.slice(0, 160))
-  check('完成一轮只轻响一声（不是五声警报）', got20.length === 1 && got20[0] === 'short', JSON.stringify(got20))
+  check('完成一轮播放 P0 五声音效', got20.length === 1 && got20[0] === 'alert', JSON.stringify(got20))
 
   // ---------- 21 同一句文案再出现一次，仍然要弹、要响（v1.8.50） ----------
   // 旧版去重键是 'f|' + seq + '|' + 文案，而人工消息没有 seq → 退化成按文案去重，

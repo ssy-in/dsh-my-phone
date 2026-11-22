@@ -9,7 +9,8 @@ node test/widget-test.mjs      # 悬浮球 / 弹窗 / 气泡的结构与文案�
 node test/widget-dom-test.mjs      114 项（球挂载、气泡定位与分级、消息卡、三级配色、删设备两次确认、同文案重复仍弹）
 node test/panel-test.js        # 面板 HTTP 接口 + 快照字段（29 项）
 node test/audio-test.mjs       # 假 AudioContext 跑 audio.js：P0 五声 / P1 三声 / P2 一声、音量映射 ×0.025（16 项）
-node test/feed-test.mjs        # 消息中心三段流：非人记录 / 人做的事 / 待处理、会话名裁 6 字、autooff 归 P1、ctx 降 P2（46 项）
+node test/feed-test.mjs        # 消息中心分流、分级和会话名截断（47 项）
+node test/notification-events-test.mjs # 完成、停止、重试节流和持续外网故障
 node test/state-test.js        # state.json 读写、迁移、设备 upsert、静默设置、一键清空设备（11 项）
 node test/approval-test.mjs    # 授权提醒：会话名、【】文案、合并、ack、6 字截断（20 项）
 node test/passkey-test.mjs     # 长期凭据（第二把钥匙）：签发/校验/作废（22 项）

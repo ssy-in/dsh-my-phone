@@ -138,24 +138,9 @@ export function createGate({
   const failures = new Map()
   let onSettingsChanged = null
 
-  // 人要看的：入口/地址类 + 会话层面的「失败 / 重试 / 模型不可用」（v1.2.3）
-  // 这两个集合以前定义在 buildFeed() 上方，可 note() 也要用，所以挪上来。
-  const HUMAN_KINDS = new Set(['tunnel', 'autooff', 'entry', 'turnfail', 'retry', 'model', 'longrun', 'ctx', 'turnok', 'question'])
-  // 其中这些是「值得留意」的 P1（橙色 + 感叹号），其余人工动态是 P2
-  // v1.8.38：`autooff`（外网入口空闲自动关闭）提到 P1 —— 它意味着「外面已经连不进来了」，
-  // 按 P2 灰卡 + 一声轻响根本注意不到，用户会以为通道还开着。
-  const WARN_KINDS = new Set(['turnfail', 'retry', 'model', 'longrun', 'autooff'])
-  // v1.8.40：`ctx`（上下文已用 xx%）从 P1 降到 P2 —— 它不是「出事了」，
-  // 只是提醒该压缩了；用户反馈每轮都响三声太吵。WARN 集合里拿掉后
-  // buildFeed() 会把它算成 P2（灰卡 + 一声短音 + 气泡 3 秒）。
-  // v1.8.37：`question`（在等你回答）是唯一「卡在那儿等你」的事件，比 P1 更急 ——
-  // 以前它不在 HUMAN_KINDS 里，落到技术动态按 P2 处理，提示音只有 2 声、气泡 3 秒就没了，
-  // 跟「等你授权」完全不是一个待遇。现在归到 P0（5 声 + 气泡停 10 秒）。
-  const NEED_KINDS = new Set(['question'])
-  // v1.8.46：`turnok`（完成了一轮）提到 P0 —— 用户要的是「一轮跑完这件事本身最该被看见」。
-  // 但它不需要你动手，所以只给 P0 的**视觉待遇**（金色卡片、气泡停 10 秒、进红点）；
-  // 声音在 widget 那边单独降档（只轻响一声），否则每轮收尾都五声连响。
-  const DONE_KINDS = new Set(['turnok'])
+  const P0_KINDS = new Set(['question', 'turnok', 'turnfail', 'model', 'tunneloutage'])
+  const WARN_KINDS = new Set(['retry', 'longrun', 'autooff'])
+  const HUMAN_KINDS = new Set([...P0_KINDS, ...WARN_KINDS, 'entry', 'ctx'])
   // v1.8.30：这类只留排查日志，不进「消息」也不进「技术动态」。
   // 「会话在等授权」已经在 pending 里有一张带 id 的卡了，再在技术动态里出现一次
   // 既重复又误导（用户就是看到技术动态里有「会话在等授权」才问是不是出错了）。
@@ -1594,7 +1579,7 @@ export function createGate({
           at: e.at,
           kind: e.kind,
           text: e.text,
-          level: NEED_KINDS.has(e.kind) || DONE_KINDS.has(e.kind) ? 0 : WARN_KINDS.has(e.kind) ? 1 : 2,
+          level: P0_KINDS.has(e.kind) ? 0 : WARN_KINDS.has(e.kind) ? 1 : 2,
         })
     human.sort((x, y) => y.at - x.at)
     // 技术日志按 kind 合并：一次域外扫描能刷出几十条 401，逐条列没意义。
