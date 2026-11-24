@@ -1520,6 +1520,10 @@ var bubbleBusyTimer = 0
       '#dmp-panel .seg.side button{flex:1;height:32px;min-width:0;border:0;border-radius:9px;background:transparent;color:#5a7484;font:700 12.5px/1 system-ui;padding:0 6px}',
       '#dmp-panel .seg.side button.on{background:#0b7f8c;color:#fff;box-shadow:0 2px 8px rgba(11,127,140,.35)}',
       '#dmp-panel .seg.side button:active{transform:scale(.98)}',
+      // v1.8.53：手机端「连接」页的两个小按钮（横屏全屏 / 恢复竖屏），同一排、
+      // 等宽、不抢「继续使用 DSH」那个主按钮的注意力
+      '#dmp-panel .dmp-orient{display:flex;justify-content:center;gap:8px;margin:12px 0 0}',
+      '#dmp-panel .dmp-orient .btn{flex:1 1 0;min-width:0;max-width:134px;height:32px}',
       '#dmp-panel .dmp-link{display:flex;gap:8px;align-items:center;margin-top:12px;background:#eef5f9;border:1px solid #dceaf1;border-radius:11px;padding:8px 10px}',
       '#dmp-panel .dmp-link code{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;',
       '  font:11.5px/1.5 ui-monospace,Menlo,monospace;color:#26485c}',
@@ -1991,6 +1995,81 @@ var bubbleBusyTimer = 0
       ]
     }
 
+    // v1.8.53：手机端横竖屏开关。iOS Safari 不支持 orientation.lock ——
+    // 锁不住就只进全屏，不报错、不拦界面。
+    function orientBtns() {
+      function fullEl() {
+        return document.fullscreenElement || document.webkitFullscreenElement || null
+      }
+      function so() {
+        if (typeof screen === 'undefined' || !screen) return null
+        return screen.orientation || screen.webkitOrientation || screen.mozOrientation || null
+      }
+      function lockOri(land) {
+        var o = so()
+        if (!o || typeof o.lock !== 'function') return
+        try {
+          var r = o.lock(land ? 'landscape' : 'portrait')
+          if (r && typeof r.catch === 'function') r.catch(function () {})
+        } catch (e) {
+          /* 不支持就忽略 */
+        }
+      }
+      function goFull(land) {
+        if (fullEl() || !(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen)) {
+          lockOri(land)
+          return
+        }
+        var de = document.documentElement
+        try {
+          var p = de.requestFullscreen ? de.requestFullscreen() : de.webkitRequestFullscreen()
+          if (p && typeof p.then === 'function') {
+            p.then(function () {
+              lockOri(land)
+            }).catch(function () {
+              lockOri(land)
+            })
+          } else {
+            lockOri(land)
+          }
+        } catch (e) {
+          lockOri(land)
+        }
+      }
+      function backPortrait() {
+        var o = so()
+        try {
+          if (o && typeof o.unlock === 'function') o.unlock()
+          else lockOri(false)
+        } catch (e) {
+          /* 忽略 */
+        }
+        if (!fullEl()) return
+        try {
+          var p = document.exitFullscreen ? document.exitFullscreen() : document.webkitExitFullscreen && document.webkitExitFullscreen()
+          if (p && typeof p.catch === 'function') p.catch(function () {})
+        } catch (e) {
+          /* 忽略 */
+        }
+      }
+      return h('div', { class: 'dmp-orient' }, [
+        h('button', {
+          class: 'btn',
+          text: '横屏全屏',
+          onclick: function () {
+            goFull(true)
+          },
+        }),
+        h('button', {
+          class: 'btn',
+          text: '恢复竖屏',
+          onclick: function () {
+            backPortrait()
+          },
+        }),
+      ])
+    }
+
     function connectPane() {
       var out = []
       if (remote) {
@@ -2015,6 +2094,7 @@ var bubbleBusyTimer = 0
             }),
           ]),
         )
+        out.push(orientBtns())
         out.push(
           h('button', {
             class: 'primary',

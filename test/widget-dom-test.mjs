@@ -275,6 +275,8 @@ class FakeEventSource {
 FakeEventSource.all = []
 
 // ---------- 执行 widget.js ----------
+// 手机端「连接」页会 print location.href（复制连接用），Node 里没有全局 location
+if (!globalThis.location) globalThis.location = { href: 'http://192.168.1.107:8096/#_k=G7' }
 const src = fs.readFileSync(new URL('../src/widget.js', import.meta.url), 'utf8')
 const fn = new Function(
   'window',
@@ -1163,6 +1165,77 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
   check('进入只读模式后不再白跑一次管理口 404', fetchCalls.length > 0 && !fetchCalls.some((c) => c.url.includes('/__myphone/panel')), secondRound || '(无请求)')
   check('第二轮直达 /__myphone/state', fetchCalls.some((c) => c.url.includes('/__myphone/state')), secondRound || '(无请求)')
   panelIs404 = false
+}
+
+// 14b. v1.8.53：手机端「连接」页要有一排两个小按钮（横屏全屏 / 恢复竖屏），
+// 位置在「继续使用 DSH」上面。iOS Safari 没有 orientation.lock 也不能炸。
+{
+  // 复查一次「手机端只读模式」：前面的用例可能已经把它关掉了
+  panelIs404 = true
+  remoteSnapshot = {
+    ok: true,
+    device: { id: 'd1', label: 'iPhone', note: 'isis', trusted: true, lastSeen: Date.now() },
+    devices: 1,
+    lanEnabled: true,
+    tunnelEnabled: false,
+    lanUrl: 'http://192.168.1.107:8096/#_k=G7',
+    pairUrl: 'http://192.168.1.107:8096/#_k=G7',
+    ticketExpiresAt: Date.now() + 123000,
+    feed: { pending: [], human: [], tech: [], techRaw: [], techCount: 0, unread: 0, pendingCount: 0 },
+    events: [],
+    approvals: [],
+    alerts: [],
+  }
+  const panelEl = document.getElementById('dmp-panel')
+  const flat = (root, out = []) => {
+    ;(root.children || []).forEach((c) => {
+      if (!c || c.nodeType === 3) return
+      out.push(c)
+      flat(c, out)
+    })
+    return out
+  }
+  // 点球是开关：上一次用例可能把面板留在打开态，先点到真正打开为止
+  for (let i = 0; i < 4; i++) {
+    el.dispatch('click')
+    await tick()
+    if (String(panelEl.style.display || '') === 'flex') break
+  }
+  // 前面的用例可能把面板留在「高级」页，先切回「连接」
+  const tabConnect = flat(panelEl).find((n) => (n.tagName || '').toLowerCase() === 'button' && n.textContent === '连接')
+  if (tabConnect) {
+    tabConnect.dispatch('click')
+    await tick()
+  }
+  panelIs404 = true
+  runTimers('interval')
+  await tick()
+  await tick()
+  if (String(panelEl.style.display || '') !== 'flex') {
+    el.dispatch('click')
+    await tick()
+  }
+  const all = flat(panelEl)
+  const btns = all.filter((n) => (n.tagName || '').toLowerCase() === 'button')
+  const land = btns.find((b) => b.textContent === '横屏全屏')
+  const port = btns.find((b) => b.textContent === '恢复竖屏')
+  const dsh = btns.find((b) => b.textContent === '继续使用 DSH')
+  check('手机端有「横屏全屏」按钮', !!land)
+  check('手机端有「恢复竖屏」按钮', !!port)
+  const row = land && land.parentNode
+  check('两个按钮在同一排（同一个父容器）', !!land && !!port && land.parentNode === port.parentNode, land && port ? String(land.parentNode === port.parentNode) : '缺按钮')
+  const rowIdx = row && row.parentNode ? row.parentNode.children.indexOf(row) : -1
+  const dshIdx = dsh && dsh.parentNode ? dsh.parentNode.children.indexOf(dsh) : -1
+  check('这一排在「继续使用 DSH」上面', rowIdx >= 0 && dshIdx >= 0 && rowIdx < dshIdx, `row=${rowIdx} dsh=${dshIdx}`)
+  let threw = ''
+  try {
+    if (land) land.dispatch('click')
+    if (port) port.dispatch('click')
+  } catch (e) {
+    threw = String(e && e.message)
+  }
+  check('没有全屏/方向锁 API 的环境里点了也不报错', threw === '', threw || 'ok')
+  if (panelEl) panelEl.style.display = 'none'
 }
 
 // 14. v1.8.29：手机端（只读快照）也要能清掉红点与 NEW
