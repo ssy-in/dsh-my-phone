@@ -6,7 +6,7 @@
 
 ```bash
 node test/widget-test.mjs      # 悬浮球 / 弹窗 / 气泡的结构与文案（25 项）
-node test/widget-dom-test.mjs      119 项（球挂载、气泡定位与分级、消息卡、三级配色、删设备两次确认、同文案重复仍弹、手机端横屏/竖屏按钮那一排）
+node test/widget-dom-test.mjs      123 项（球挂载、气泡定位与分级、消息卡、三级配色、删设备两次确认、同文案重复仍弹、手机端横屏/竖屏按钮那一排、推送断线自动重连）
 node test/panel-test.js        # 面板 HTTP 接口 + 快照字段（29 项）
 node test/audio-test.mjs       # 假 AudioContext 跑 audio.js：P0 五声 / P1 三声 / P2 一声、音量映射 ×0.025（16 项）
 node test/feed-test.mjs        # 消息中心分流、分级和会话名截断（47 项）

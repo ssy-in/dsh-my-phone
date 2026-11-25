@@ -1614,5 +1614,27 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
   check('21 同文案的第二次也弹了、也响了（旧版这里被静默吞掉）', bubble.style.opacity === '1' && got22.length === 1, JSON.stringify(got22))
 }
 
+// ---------- 22 推送断了要自己接回来（v1.8.54） ----------
+// 旧版 onerror 里 close() 完就永久放弃：断过一次之后只能靠 6 秒轮询，
+// 而轮询在 document.hidden 时整段跳过 → 「窗口最小化 + 推送断过」= 一声不响。
+{
+  const before = FakeEventSource.all.length
+  check('启动时开了一条推送连接', before >= 1, `EventSource=${before}`)
+  const es22 = FakeEventSource.last
+  let threw = ''
+  try {
+    es22.onerror()
+  } catch (e) {
+    threw = String(e && e.message)
+  }
+  check('推送出错不抛异常', threw === '', threw || 'ok')
+  // 退避重连：第一个重试排在 2 秒后
+  const pending = [...timers.entries()].filter(([, t]) => !t.cleared && t.kind === 'timeout' && t.ms === 2000)
+  check('断线后 2 秒安排重连', pending.length >= 1, `2s 定时器 ${pending.length} 个`)
+  runTimers('timeout')
+  await tick()
+  check('重连真的又开了一条推送连接', FakeEventSource.all.length > before, `${before} → ${FakeEventSource.all.length}`)
+}
+
 console.log(`\n${pass}/${total} 通过`)
 if (pass !== total) process.exitCode = 1

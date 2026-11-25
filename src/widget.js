@@ -56,6 +56,11 @@
     }
   }
   var data = null
+  // v1.8.54：SSE 长连接本体与重连状态
+  var stream = null
+  var streamRetry = 0
+  var streamTimer = null
+  var hiddenTick = 0
   var remote = null // 手机上拿到的是只读快照（/__myphone/state）
   var remoteMode = false // v1.8.27：确认这端只能走只读快照，别再每轮先撞一次 404
   var remoteSince = 0 // 进入只读模式的时刻（用来每分钟回探一次管理口）
@@ -1189,9 +1194,23 @@ var bubbleBusyTimer = 0
     refresh()
     // v1.8.32：球默认透明，等第一帧快照到了再显形；2.5 秒兜底（快照拿不到也要能点开面板重新扫码）
     setTimeout(revealBall, 2500)
-    // 推送：SSE 到了就用它，断了退回 6 秒一次轮询
-    try {
-      var es = new EventSource(API + '/stream')
+    // 推送：SSE 到了就用它，断了自动重连；实在连不上才退回 6 秒一次轮询
+    //
+    // v1.8.54：以前 onerror 里直接 es.close() 就「永久放弃」了 ——
+    // 只要断过一次（休眠、换网、宿主重启、代理空转超时），推送就再也不回来，
+    // 只能靠 6 秒轮询；而轮询在 document.hidden 时是跳过的，
+    // 于是「窗口最小化 + SSE 断过」= 一声不响，用户以为提醒坏了。
+    function connectStream() {
+      var es = null
+      try {
+        es = new EventSource(API + '/stream')
+      } catch (e) {
+        return /* 没有 EventSource：靠轮询 */
+      }
+      stream = es
+      es.onopen = function () {
+        streamRetry = 0
+      }
       es.onmessage = function (ev) {
         try {
           var json = JSON.parse(ev.data)
@@ -1210,12 +1229,40 @@ var bubbleBusyTimer = 0
         } catch (e) {
           /* 忽略 */
         }
+        if (stream === es) stream = null
+        // 把「断了的这一路」的收尾做掉：立刻补一次轮询，别等 6 秒
+        if (typeof refresh === 'function') refresh()
+        var wait = streamRetry ? Math.min(streamRetry * 2, 30000) : 2000
+        streamRetry = wait
+        clearTimeout(streamTimer)
+        streamTimer = setTimeout(connectStream, wait)
       }
+    }
+    connectStream()
+    // 从后台切回来：先补一次快照，推送断了就顺手接回来（不等退避那几秒）
+    try {
+      document.addEventListener('visibilitychange', function () {
+        if (document.hidden) return
+        if (typeof refresh === 'function') refresh()
+        if (!stream) {
+          clearTimeout(streamTimer)
+          streamRetry = 0
+          connectStream()
+        }
+      })
     } catch (e) {
-      /* 没有 EventSource：靠轮询 */
+      /* 忽略 */
     }
     setInterval(function () {
-      if (document.hidden) return
+      // v1.8.54：后台不再彻底停摆。以前 document.hidden 就直接 return，
+      // 于是「窗口最小化 + 推送断过」= 完全不检查 = 一声不响。
+      // 现在后台降到约 18 秒一次兜底轮询，前台仍是 6 秒。
+      if (document.hidden) {
+        hiddenTick += 1
+        if (hiddenTick % 3 !== 0) return
+      } else {
+        hiddenTick = 0
+      }
       refresh()
     }, 6000)
   }
