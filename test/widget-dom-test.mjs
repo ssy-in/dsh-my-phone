@@ -1965,6 +1965,66 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
   body25.remove()
 }
 
+// ---------- 25b 热区边缘按像素下限走 + 横滑容器让位（v1.8.58 补充） ----------
+// 原来边缘留白是 15% 屏宽：844 的横屏等于 126px，热区只剩中间 70%，太难触发。
+// 改成 max(40px, 5% 屏宽)：横屏 844 → 42px（刚好避开安卓手势返回区），竖屏 390 → 40px 下限。
+// 另外起手点落在能横向滚动的容器里时不接管（代码块/宽表格要自己吃横滑）。
+{
+  const panelEl25b = document.getElementById('dmp-panel')
+  if (panelEl25b) panelEl25b.style.display = 'none'
+  let left25b = 0
+  const host25b = mkEl('div')
+  host25b.setAttribute('data-shortcut-modal', 'sidebar')
+  document.body.appendChild(host25b)
+  const lt25b = mkEl('button')
+  lt25b.setAttribute('data-sidebar-toggle', '')
+  lt25b.click = () => {
+    left25b += 1
+  }
+  host25b.appendChild(lt25b)
+  const body25b = mkEl('div')
+  document.body.appendChild(body25b)
+
+  const dragAt = (target, x, dx) => {
+    document.dispatch('pointerdown', { target, clientX: x, clientY: 400, nodeType: 1 })
+    document.dispatch('pointermove', { target, clientX: x + dx, clientY: 400, nodeType: 1 })
+    document.dispatch('pointerup', { target, clientX: x + dx, clientY: 400, nodeType: 1 })
+  }
+
+  // 竖屏 390：左右各 40px 留白 → 可起手区间 40~350
+  const oldW = window.innerWidth
+  window.innerWidth = 390
+  dragAt(body25b, 36, 100)
+  check('25b 竖屏 390 宽时，36px 起手仍算贴边（不算热区）', left25b === 0, `点了 ${left25b} 次`)
+  dragAt(body25b, 44, 100)
+  check('25b 竖屏 390 宽时，44px 起手已算热区（下限 40px）', left25b === 1, `点了 ${left25b} 次`)
+  window.innerWidth = oldW
+
+  // 横屏 844：5% = 42.2px
+  window.innerWidth = 844
+  const before25b = left25b
+  dragAt(body25b, 38, 100)
+  check('25b 横屏 844 宽时，38px 起手仍算贴边', left25b === before25b, `还是 ${left25b} 次`)
+  dragAt(body25b, 48, 100)
+  check('25b 横屏 844 宽时，48px 起手已算热区（42px）', left25b === before25b + 1, `点了 ${left25b} 次`)
+  window.innerWidth = oldW
+
+  // 横滑容器让位：代码块 / 宽表格 / 能左右平移的图片区
+  const scroller = mkEl('div')
+  scroller.scrollWidth = 900
+  scroller.clientWidth = 380
+  const codeBlock = mkEl('pre')
+  scroller.appendChild(codeBlock)
+  document.body.appendChild(scroller)
+  const before25c = left25b
+  dragAt(codeBlock, 700, 100)
+  check('25b 起手在横向可滚动容器里时不接管（让位给代码块横滑）', left25b === before25c, `还是 ${left25b} 次`)
+  scroller.remove()
+
+  host25b.remove()
+  body25b.remove()
+}
+
 // ---------- 26 横屏的左栏（不当作抽屉）往左划能收（v1.8.58） ----------
 // 横屏 844>768 时宿主不把左栏当抽屉，它是普通网格列：展开 = 280px、收起 = 56px。
 // 它没有 role=dialog，所以要靠「类名结尾是 sidebarCol + 当前宽度 > 120」认出来。

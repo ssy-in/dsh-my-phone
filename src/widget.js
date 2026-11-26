@@ -411,8 +411,31 @@ var bubbleBusyTimer = 0
   // 不做跟手 —— 原点在屏幕中间、抽屉在屏幕外，跟手会让手指和抽屉的位置对不上，
   // 所以一律「过阈值就直接动画展开」。
   var OPEN_MIN = 60
-  var HOT_LO = 0.15
-  var HOT_HI = 0.85
+  // 热区的边缘留白：按像素下限走，不按百分比走。
+  // 系统手势（安卓手势返回、iOS 边缘回退）的触发区是固定物理尺寸（约 20~40 CSS px），
+  // 而百分比会随屏宽变：15% 在 844 宽的横屏上等于 126px 留白，热区被压得只剩中间 70%；
+  // 5% 在 390 竖屏上只有 20px，又太靠里。所以统一取 max(40, 5%)：
+  // 横屏 844 → 42px（刚好在系统手势区外），竖屏 390 → 被下限抬到 40px。
+  var HOT_EDGE_MIN = 40
+  var HOT_EDGE_RATIO = 0.05
+  function hotEdge() {
+    var w = vw()
+    var byRatio = w * HOT_EDGE_RATIO
+    return byRatio > HOT_EDGE_MIN ? byRatio : HOT_EDGE_MIN
+  }
+  // 起手点落在能横向滚动的容器里时不接管：代码块、宽表格、能左右平移的图片区
+  // 本来就要吃横向手势，热区抢过来就变成「想横滑结果开了抽屉」。
+  function inHScroller(target) {
+    return !!eachUp(target, function (n) {
+      try {
+        var sw = Number(n.scrollWidth) || 0
+        var cw = Number(n.clientWidth) || 0
+        return sw > cw + 4 && sw > 0
+      } catch (e) {
+        return false
+      }
+    })
+  }
   function raf(fn) {
     try {
       if (window.requestAnimationFrame) window.requestAnimationFrame(fn)
@@ -669,8 +692,10 @@ var bubbleBusyTimer = 0
         // 只在手机端生效 —— 桌面上用鼠标从页面中间拖是「选中/拖拽」，不该弹抽屉。
         if (!IS_MOBILE && !window.__dshMyPhoneForceMobile) return
         if (anyOpen()) return
+        if (inHScroller(target)) return
         var vw0 = vw()
-        if (x > vw0 * HOT_LO && x < vw0 * HOT_HI) {
+        var edge0 = hotEdge()
+        if (x > edge0 && x < vw0 - edge0) {
           drag = { kind: 'hot', el: null, x0: x, y0: y, axis: '', dx: 0, dy: 0 }
           return
         }
