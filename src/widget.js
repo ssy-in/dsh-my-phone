@@ -434,14 +434,26 @@ var bubbleBusyTimer = 0
       return 0
     }
   }
+  // 竖屏的抽屉收起时是 `translate(-100%)`：宽度还是 280，但整块在屏幕左边之外。
+  // 所以「开着」必须同时看宽度和左边界，只看宽度会把竖屏的收起态误判成开着
+  // （后果就是热区永远失效、竖屏怎么划都没反应）。
+  function colVisible(n) {
+    try {
+      var r = n.getBoundingClientRect ? n.getBoundingClientRect() : null
+      if (!r || !r.width) return false
+      return r.width > 120 && Number(r.left || 0) > -4
+    } catch (e) {
+      return false
+    }
+  }
   // 横屏（宽度 > 768）时宿主不把左栏当抽屉，它只是一个普通网格列：
-  // 收起 = 56px 窄条、展开 = 280px。所以「开着」只能靠当前宽度判断。
+  // 收起 = 56px 窄条、展开 = 280px。所以「开着」只能靠当前宽度 + 左边界判断。
   function leftColOpen(n) {
-    return clsSuffix(n, 'sidebarCol') && rectW(n) > 120
+    return clsSuffix(n, 'sidebarCol') && colVisible(n)
   }
   function findLeftCol() {
     var col = findEl(function (n) { return clsSuffix(n, 'sidebarCol') })
-    return col && rectW(col) > 120 ? col : null
+    return col && colVisible(col) ? col : null
   }
   function anyOpen() {
     if (panel && panel.isOpen && panel.isOpen()) return true
@@ -743,8 +755,10 @@ var bubbleBusyTimer = 0
       if (drag.kind === 'hot') {
         drag = null
         if (axis !== 'x') return
-        if (v < -OPEN_MIN) openSide('left')
-        else if (v > OPEN_MIN) openSide('right')
+        // 内容跟着手指走：往右划 → 左边那块被「拉开」→ 开左栏；
+        // 往左划 → 右边那块被拉开 → 开右侧面板。
+        if (v > OPEN_MIN) openSide('left')
+        else if (v < -OPEN_MIN) openSide('right')
         return
       }
       if (drag.kind === 'leftcol') {

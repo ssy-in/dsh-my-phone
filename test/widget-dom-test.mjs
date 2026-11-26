@@ -1934,21 +1934,21 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
   const body25 = mkEl('div')
   document.body.appendChild(body25)
 
-  hotDrag(700, -100)
-  check('25 中间左划 100px 拉出左侧栏', leftClicks25 === 1, `点了 ${leftClicks25} 次`)
   hotDrag(700, 100)
-  check('25 中间右划 100px 拉出右侧面板', rightClicks25 === 1, `点了 ${rightClicks25} 次`)
+  check('25 中间右划 100px 拉出左侧栏（内容跟手，右边那块被拉开）', leftClicks25 === 1, `点了 ${leftClicks25} 次`)
+  hotDrag(700, -100)
+  check('25 中间左划 100px 拉出右侧面板', rightClicks25 === 1, `点了 ${rightClicks25} 次`)
   const before25 = leftClicks25
-  hotDrag(700, -40)
+  hotDrag(700, 40)
   check('25 只划 40px 不动（不到 60px 阈值）', leftClicks25 === before25, `还是 ${leftClicks25} 次`)
   const before25b = leftClicks25
-  hotDrag(700, -100, 100)
+  hotDrag(700, 100, 100)
   check('25 竖向为主的手势不接管（让位给滚动）', leftClicks25 === before25b, `还是 ${leftClicks25} 次`)
   const before25c = leftClicks25
   // 屏幕边缘 20px 起手不算（避开系统返回手势）
-  hotDrag(20, -100)
+  hotDrag(20, 100)
   check('25 贴左边缘起手不算（避开系统手势）', leftClicks25 === before25c, `还是 ${leftClicks25} 次`)
-  hotDrag(1420, 100)
+  hotDrag(1420, -100)
   check('25 贴右边缘起手不算', rightClicks25 === 1, `还是 ${rightClicks25} 次`)
 
   // 抽屉开着时热区失效
@@ -1957,7 +1957,7 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
   rightOpen25.setAttribute('data-sidebar-right-open', '')
   document.body.appendChild(rightOpen25)
   const before25d = leftClicks25
-  hotDrag(700, -100)
+  hotDrag(700, 100)
   check('25 有抽屉开着时中间划不动', leftClicks25 === before25d, `还是 ${leftClicks25} 次`)
   rightOpen25.remove()
   host25.remove()
@@ -1993,6 +1993,32 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
   drag26(100)
   check('26 横屏左栏往右划不收', leftClicks26 === before26, `还是 ${leftClicks26} 次`)
   col26.remove()
+}
+
+// ---------- 26b 竖屏收起态的左栏不能被当成「开着」（v1.8.58 修） ----------
+// 竖屏的抽屉收起时是 translate(-100%)：宽度还是 280、但 left 是负数。
+// 只看宽度会把收起误判成开着 → anyOpen() 恒为 true → 热区永远失效，
+// 用户看到的正是「竖屏怎么划都没反应」。
+{
+  let leftClicks = 0
+  const col = mkEl('div')
+  col.className = 'mP3x-q_sidebarCol'
+  col.getBoundingClientRect = () => ({ left: -280, top: 0, right: 0, bottom: 800, width: 280, height: 800 })
+  const t = mkEl('button')
+  t.setAttribute('data-sidebar-toggle', '')
+  t.click = () => {
+    leftClicks += 1
+  }
+  col.appendChild(t)
+  document.body.appendChild(col)
+  const bare = mkEl('div')
+  document.body.appendChild(bare)
+  document.dispatch('pointerdown', { target: bare, clientX: 700, clientY: 400, nodeType: 1 })
+  document.dispatch('pointermove', { target: bare, clientX: 800, clientY: 400, nodeType: 1 })
+  document.dispatch('pointerup', { target: bare, clientX: 800, clientY: 400, nodeType: 1 })
+  check('26b 左栏滑到屏幕外时中间右划仍能拉出左栏', leftClicks === 1, `点了 ${leftClicks} 次`)
+  col.remove()
+  bare.remove()
 }
 
 console.log(`\n${pass}/${total} 通过`)
