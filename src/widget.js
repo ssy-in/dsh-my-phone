@@ -626,8 +626,10 @@ var bubbleBusyTimer = 0
         return
       }
       if (d.kind === 'sheet') {
-        clear()
+        // 先藏起来再清内联，顺序反了会在「卡片弹回原位」和「display:none」之间
+        // 留下可见的一帧 —— 同一个动作在抽屉上就是用户说的「闪一下」。
         if (panel && panel.close) panel.close()
+        clear()
         return
       }
       var btn = toggleOf(d.kind)
@@ -635,15 +637,49 @@ var bubbleBusyTimer = 0
         clear()
         return
       }
+      // 关键：往宿主收起后的位置继续滑（左 -100%、右 +100%），再点它自己的收起键。
       try {
         el.style.transition = 'transform .22s ease'
-        // 与宿主收起后的位置一致：左抽屉 -100%、右面板 +100%
         el.style.transform = d.kind === 'left' ? 'translateX(-100%)' : 'translateX(100%)'
       } catch (e) {
         /* 忽略 */
       }
       btn.click()
-      setTimeout(clear, 300)
+      waitClear(el, d.kind)
+    }
+
+    // 清内联样式的时机不能拍脑袋定个 300ms —— 宿主的收起过渡是
+    // `--ds-transition-duration-slow`（0.3s，见 ui-theme 的 base.css），我们固定 300ms
+    // 清掉时它往往还差一两帧没走完；内联 transform 一撤，元素立刻回到偏移 0（完整宽度），
+    // 于是画出「闪一下开到最大、然后再滑走」的那一帧 —— 就是用户看到的现象。
+    // 现在等宿主那条过渡真正结束（transitionend）再清，外加 460ms 兜底。
+    function waitClear(el, kind) {
+      var done = false
+      function fin() {
+        if (done) return
+        done = true
+        try {
+          el.removeEventListener('transitionend', onEnd, true)
+        } catch (e) {
+          /* 忽略 */
+        }
+        try {
+          el.style.transition = ''
+          el.style.transform = ''
+          el.style.opacity = ''
+        } catch (e) {
+          /* 忽略 */
+        }
+      }
+      function onEnd() {
+        fin()
+      }
+      try {
+        el.addEventListener('transitionend', onEnd, true)
+      } catch (e) {
+        /* 忽略 */
+      }
+      setTimeout(fin, 460)
     }
 
     // 真正认手势的只有这里：pointer 与 touch 两套事件共用 begin/step/stop。

@@ -1784,6 +1784,16 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
   const beforeL = leftClicks
   dragL(100)
   check('23 左侧抽屉往右拖不收（方向反了）', leftClicks === beforeL, `还是 ${leftClicks} 次`)
+  // 5b) 收起后不能「闪一下开到最大」：内联 transform 必须留到宿主过渡结束。
+  // 旧写法固定 300ms 清内联，而宿主收起过渡是 0.3s（--ds-transition-duration-slow），
+  // 清早了两帧 → 元素先弹回偏移 0（完整宽度）再被宿主滑走，肉眼就是闪一下。
+  // 这里 460ms 前绝不能清；transitionend 一到要立刻清。
+  dragL(-100)
+  const beforeFlash = String(fakeLeft.style.transform || '')
+  check('23 收起动画期间内联位移还在（不会提前弹回原位）', beforeFlash.indexOf('translateX') >= 0, beforeFlash || '(空)')
+  fakeLeft.dispatch('transitionend')
+  await tick()
+  check('23 transitionend 之后内联位移被清掉', String(fakeLeft.style.transform || '') === '', String(fakeLeft.style.transform))
   fakeLeft.remove()
 
   // 6) 宿主右侧面板向右拖 100px → 点它的收起键
