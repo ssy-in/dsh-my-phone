@@ -1154,6 +1154,17 @@ var bubbleBusyTimer = 0
           // 拿到只读快照 = 这端就是手机：下一轮直接打这儿，不再先去撞管理口的 404
           if (!remoteMode) remoteSince = Date.now()
           remoteMode = true
+          // v1.8.55：已经确认这端只能走只读快照 —— 把管理口推送流关掉，别再重试
+          if (stream) {
+            try {
+              stream.close()
+            } catch (e) {
+              /* 忽略 */
+            }
+            stream = null
+          }
+          clearTimeout(streamTimer)
+          streamRetry = 0
           // v1.8.29：只读快照也要刷红点。原来只 render 面板，悬浮球上的点
           // 永远停在上一次本地快照的数字上（手机端根本收不到本地快照）。
           paint()
@@ -1200,7 +1211,19 @@ var bubbleBusyTimer = 0
     // 只要断过一次（休眠、换网、宿主重启、代理空转超时），推送就再也不回来，
     // 只能靠 6 秒轮询；而轮询在 document.hidden 时是跳过的，
     // 于是「窗口最小化 + SSE 断过」= 一声不响，用户以为提醒坏了。
+    // v1.8.55 测试缝：只读模式有 60 秒黏性探活，测试里没法真等一分钟，
+    // 给测试一个直接退回本地模式的口子（跟 __dshMyPhoneOpened 同一类调试钩子）。
+    window.__dshMyPhoneModeReset = function () {
+      remoteMode = false
+      remote = null
+      remoteSince = 0
+      if (!stream) connectStream()
+    }
+
+    // v1.8.55：手机端只读快照口是唯一的通道（/__myphone/panel/stream 只给回环地址），
+    // 以前手机也去连它 → 永远 404 → 还按 30 秒永久重试，白耗电、日志也脏。
     function connectStream() {
+      if (remoteMode) return
       var es = null
       try {
         es = new EventSource(API + '/stream')
@@ -1244,7 +1267,7 @@ var bubbleBusyTimer = 0
       document.addEventListener('visibilitychange', function () {
         if (document.hidden) return
         if (typeof refresh === 'function') refresh()
-        if (!stream) {
+        if (!stream && !remoteMode) {
           clearTimeout(streamTimer)
           streamRetry = 0
           connectStream()

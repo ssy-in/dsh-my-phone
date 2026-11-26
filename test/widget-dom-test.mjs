@@ -1614,10 +1614,15 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
   check('21 同文案的第二次也弹了、也响了（旧版这里被静默吞掉）', bubble.style.opacity === '1' && got22.length === 1, JSON.stringify(got22))
 }
 
-// ---------- 22 推送断了要自己接回来（v1.8.54） ----------
+// ---------- 22 推送断了要自己接回来（v1.8.54 / v1.8.55） ----------
 // 旧版 onerror 里 close() 完就永久放弃：断过一次之后只能靠 6 秒轮询，
 // 而轮询在 document.hidden 时整段跳过 → 「窗口最小化 + 推送断过」= 一声不响。
 {
+  // v1.8.55：手机端不再去连只有回环地址才能用的推送口。上一组把 remoteMode 留在 true，
+  // 这里先用测试缝退回本地模式，再验「断了要自己接回来」这条老回归。
+  window.__dshMyPhoneModeReset()
+  runTimers('timeout')
+  await tick()
   const before = FakeEventSource.all.length
   check('启动时开了一条推送连接', before >= 1, `EventSource=${before}`)
   const es22 = FakeEventSource.last
