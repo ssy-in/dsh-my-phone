@@ -7,6 +7,7 @@ import { createSession } from './session.js'
 import { TunnelManager } from './tunnel.js'
 import { registerPanel } from './panel.js'
 import { describeMode } from './modes.js'
+import { HEAD_HTML } from './pwa.js'
 
 export const name = 'dsh-my-phone'
 /**
@@ -746,14 +747,38 @@ const WIDGET_ROW_TEXT =
   'var s=document.createElement(\"script\");s.src=\"/__myphone/widget.js?v=1\";' +
   's.onerror=function(){};d.appendChild(s)}catch(e){}})()'
 
+// v1.8.56：手机端补丁层（src/mobile.css）与 PWA 的 <link> 行。
+// 这两样都必须在 apply() 里立刻注册：注入表是宿主启动时一次性收集的
+// （见下面注释里 dsh-whale-widget #152/#153 的坑），插进 applyBody 就永远进不来。
+// 每次采集都重新读文件（2KB，平凡开销）：改完 css 刷新页面就生效，不用重启宿主；
+// 读不到当没有这层，不能因此让整个插件挂掉。
+const MOBILE_CSS_FILE = new URL('./mobile.css', import.meta.url)
+function mobileCssText() {
+  try {
+    return fs.readFileSync(MOBILE_CSS_FILE, 'utf8')
+  } catch {
+    return ''
+  }
+}
+
 export function apply(ctx) {
   try {
     ctx.on('webserver/index-inject', (table) => {
       if (!Array.isArray(table)) return
-      for (const row of table) {
-        if (row && row.kind === 'script' && typeof row.text === 'string' && row.text.indexOf('/__myphone/widget.js') >= 0) return
+      // 同一个表可能被重复采集（插件热重载），三个块都按「有没有」判断，不重复推。
+      const has = (pred) => table.some((row) => row && pred(row))
+      if (!has((row) => row.kind === 'script' && typeof row.text === 'string' && row.text.indexOf('/__myphone/widget.js') >= 0)) {
+        table.push({ kind: 'script', placement: 'body', text: WIDGET_ROW_TEXT })
       }
-      table.push({ kind: 'script', placement: 'body', text: WIDGET_ROW_TEXT })
+      // 手机端补丁层：全部包在 @media (max-width:767px) 里，桌面端不受影响
+      const css = mobileCssText()
+      if (css && !has((row) => row.kind === 'style' && typeof row.text === 'string' && row.text.indexOf('__dshMyPhoneMobile') >= 0)) {
+        table.push({ kind: 'style', text: css })
+      }
+      // PWA：换掉宿主自带的 manifest / 主屏幕图标（我们的行插在 <head> 开头，排它前面）
+      if (!has((row) => row.kind === 'html' && typeof row.html === 'string' && row.html.indexOf('/__myphone/manifest') >= 0)) {
+        table.push({ kind: 'html', placement: 'head', html: HEAD_HTML })
+      }
     })
   } catch (err) {
     log.warn?.(`[my-phone] 注入行注册失败：${(err && err.message) || err}`)

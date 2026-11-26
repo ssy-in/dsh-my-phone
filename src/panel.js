@@ -5,6 +5,7 @@
 // browser-trust fence as everything else, and switched by the same rules the
 // plugin already follows (loopback only, no secrets in GET responses).
 import { readFileSync, statSync } from 'node:fs'
+import { MANIFEST_PATH, MANIFEST_TEXT, MANIFEST_TYPE, PWA_FILES } from './pwa.js'
 import { toSvg } from './qr.js'
 
 // 插件版本号：给前端显示，好一眼看出「界面跑的是不是我刚改的这版」。
@@ -603,6 +604,41 @@ export function registerPanel(ctx, { state, gate, getAddresses, getQrBase = null
         }
       },
     },
+    {
+      kind: 'exact',
+      // v1.8.56：主屏幕图标。主机自带 manifest 用的是官方 DSH 图标，
+      // 装这个插件的人想要的是插件自己的鲸尾，所以这里出一份自己的。
+      path: MANIFEST_PATH,
+      handler: async (req, res) => {
+        if (!isLoopback(req)) return json(res, 404, { error: 'not found' })
+        res.writeHead(200, {
+          'content-type': MANIFEST_TYPE,
+          'content-length': Buffer.byteLength(MANIFEST_TEXT),
+          'cache-control': 'no-cache',
+        })
+        res.end(MANIFEST_TEXT)
+      },
+    },
+    ...Object.entries(PWA_FILES).map(([routePath, file]) => ({
+      kind: 'exact',
+      path: routePath,
+      handler: async (req, res) => {
+        if (!isLoopback(req)) return json(res, 404, { error: 'not found' })
+        try {
+          const buf = readFileSync(file)
+          res.writeHead(200, {
+            'content-type': 'image/png',
+            'content-length': buf.length,
+            // 图标文件名即尺寸，换图也换内容 → 可以长缓存
+            'cache-control': 'public, max-age=86400',
+            'x-content-type-options': 'nosniff',
+          })
+          res.end(buf)
+        } catch {
+          json(res, 404, { error: 'no icon' })
+        }
+      },
+    })),
   ]
 
   const disposers = []

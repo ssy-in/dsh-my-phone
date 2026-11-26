@@ -13,6 +13,41 @@
   if (window.__dshMyPhoneWidget) return
   window.__dshMyPhoneWidget = true
 
+  // v1.8.57：长期凭据落地（`#_k=…`）。
+  //
+  // v1.7 删掉 React 那份前端时，这段「把钥匙存进 localStorage、再从地址栏抹掉」
+  // 的逻辑跟着一起没了，只剩 pages.js 在读 localStorage。后果：
+  // 配对成功 → 带着 #_k= 回到首页 → 钥匙从来没被存下 → 浏览器一清 cookie（
+  // 或免费隧道换了域名），手机就退回「未登录」，只能重扫二维码。
+  // 这就是「同一浏览器登录变成好几个设备、还没有登录状态」的一半原因。
+  var PASS_KEY = 'dsh-my-phone.pass'
+  ;(function capturePassKey() {
+    try {
+      var loc = window.location
+      if (!loc && typeof location !== 'undefined') loc = location
+      if (!loc) return
+      var raw = String(loc.hash || '').replace(/^#/, '')
+      if (raw.indexOf('_k=') < 0) return
+      var hp = new URLSearchParams(raw)
+      var incoming = String(hp.get('_k') || '')
+      if (!incoming) return
+      try {
+        window.localStorage && window.localStorage.setItem(PASS_KEY, incoming)
+      } catch (e) {
+        /* 隐私模式下 localStorage 直接抛错，当成没存 */
+      }
+      hp.delete('_k')
+      var rest = hp.toString()
+      var path = String(loc.pathname || '')
+      // 拿不到 pathname（老测试桩只给了 href）就别动地址栏
+      if (!path) return
+      var clean = path + String(loc.search || '') + (rest ? '#' + rest : '')
+      if (window.history && window.history.replaceState) window.history.replaceState(null, '', clean)
+    } catch (e) {
+      /* 取不到地址栏就只是少存一把钥匙，不能因此让球起不来 */
+    }
+  })()
+
   // 尺寸：跟旧版 React 球一致（宽 135、按紧裁图标比例 512×459 得高约 121）
   // v1.6.1 临时开关：true = 用纯 DOM 球与纯 DOM 弹窗（v1.5.0 那套）；
   // v1.8.32：手机端球缩小 40%（用户：「手机端logo小40%」）。
@@ -168,9 +203,645 @@ var bubbleBusyTimer = 0
   function vw() {
     return window.innerWidth || document.documentElement.clientWidth || 1024
   }
+  // v1.8.56：软键盘弹起时 window.innerHeight 不变（Android/Chromium 只缩 visualViewport），
+  // 球会被算到键盘底下、按了没反应。优先用 visualViewport 的可用高度。
   function vh() {
+    try {
+      var vv = window.visualViewport
+      if (vv && typeof vv.height === 'number' && vv.height > 0) return vv.height
+    } catch (e) {
+      /* 取不到就退回 window */
+    }
     return window.innerHeight || document.documentElement.clientHeight || 768
   }
+  // v1.8.57（第 2 条）：软键盘 / 浏览器工具栏伸缩只改 visualViewport，innerHeight 不动。
+  // 把可用高度写进 :root，mobile.css 拿它算弹窗的最大高度 —— 否则键盘弹起时
+  // 弹窗底部会有一截被键盘盖住，最后几行点不到。
+  function syncViewportVar() {
+    try {
+      var doc = document.documentElement
+      if (!doc || !doc.style || !doc.style.setProperty) return
+      var h = 0
+      try {
+        var vv = window.visualViewport
+        if (vv && typeof vv.height === 'number' && vv.height > 0) h = Math.round(vv.height)
+      } catch (e) {
+        /* 老浏览器没有 visualViewport */
+      }
+      if (!h) h = Math.round(vh())
+      doc.style.setProperty('--dmp-vv-h', h + 'px')
+    } catch (e) {
+      /* 写不进去就算了，CSS 里还有 100dvh 兜底 */
+    }
+  }
+
+  // ---------- v1.8.57：返回键误触保护（第 8 条 + 第 4 条） ----------
+  // 手机上「返回」是最高频的误触：主屏上什么都没有时按一下，整页就没了。
+  // 规则：进页面先压一条哨兵历史条目；之后
+  //   · 管理面板开着   → 第一下关面板（第 4 条）
+  //   · 宿主抽屉开着   → 第一下关抽屉（左右都算）
+  //   · 全都关着       → 第一下弹 2.5 秒 toast，3 秒内再按才真的离开（第 8 条）
+  var BACK_WARN_MS = 3000
+  var backWarnAt = 0
+  var backArmed = false
+  // 「已经装过监听」用单独的标志：backArmed 只是「历史里有一条哨兵」，
+  // 面板自己压过哨兵也会把它置 true，不能拿它判断要不要装监听。
+  var backInstalled = false
+  // '' = 没有预期；'own' = 我们自己 pop 掉的（手工关面板），别再当成一次「返回」
+  var backExpect = ''
+  var closingFromBack = false
+  var toastEl = null
+  var toastTimer = 0
+
+  function histReady() {
+    try {
+      return !!(window.history && window.history.pushState && document.addEventListener)
+    } catch (e) {
+      return false
+    }
+  }
+
+  function pushSentinel() {
+    if (!histReady()) return
+    try {
+      window.history.pushState({ dmpGuard: 1 }, '')
+      backArmed = true
+    } catch (e) {
+      /* 压不进去就退化成「不接管」 */
+    }
+  }
+
+  // 面板自己压的那条历史（关面板时手工弹掉，否则历史会越堆越长）
+  function popOwnEntry() {
+    if (!histReady()) return
+    backExpect = 'own'
+    try {
+      window.history.back()
+    } catch (e) {
+      backExpect = ''
+    }
+  }
+
+  function showToast(text) {
+    if (!text) return
+    try {
+      if (!toastEl || !document.contains(toastEl)) {
+        toastEl = h('div', { class: 'dmp-toast' })
+        document.documentElement.appendChild(toastEl)
+      }
+      toastEl.textContent = text
+      toastEl.style.display = 'block'
+      toastEl.style.opacity = '1'
+      clearTimeout(toastTimer)
+      toastTimer = setTimeout(function () {
+        try {
+          toastEl.style.opacity = '0'
+          toastTimer = setTimeout(function () {
+            try {
+              toastEl.style.display = 'none'
+            } catch (e) {
+              /* 忽略 */
+            }
+          }, 220)
+        } catch (e) {
+          /* 忽略 */
+        }
+      }, 2400)
+    } catch (e) {
+      /* toast 弹不出来不影响返回键逻辑 */
+    }
+  }
+
+  // 宿主自己的抽屉（左侧导航 / 右侧面板）都是 React 状态，改不了；
+  // 但它们各自的收起按钮就长在抽屉里，替用户点一下即可（第 7 条的收尾动作）。
+  function closeHostDrawer() {
+    try {
+      var left = findEl(isLeftDrawer)
+      if (left) {
+        var t = walkEls(left, function (n) { return attrOf(n, 'data-sidebar-toggle') !== null })
+        if (t && t.click) {
+          t.click()
+          return true
+        }
+      }
+      var right = findEl(isRightDrawer)
+      if (right) {
+        var rt = walkEls(right, function (n) { return attrOf(n, 'data-sidebar-right-toggle') !== null })
+        if (rt && rt.click) {
+          rt.click()
+          return true
+        }
+      }
+      // 注意：不要再「兜底点一下 data-sidebar-toggle」—— 那个按钮在抽屉收起时也在，
+      // 点它等于把抽屉打开（用户按返回反而弹出侧栏）。找不到展开态就什么都不做。
+    } catch (e) {
+      /* 宿主改版就把这一段当成没有 */
+    }
+    return false
+  }
+
+  function onBack() {
+    // 我们自己 pop 掉的那一条（手工关面板）：只是把历史拨回原位，不算用户按了返回
+    if (backExpect === 'own') {
+      backExpect = ''
+      return
+    }
+    // 1) 我们自己的面板开着：这一下只关面板
+    if (panel && panel.isOpen && panel.isOpen()) {
+      closingFromBack = true
+      try {
+        panel.close()
+      } finally {
+        closingFromBack = false
+      }
+      return
+    }
+    // 2) 宿主抽屉开着：替他点收起，然后把哨兵重新压回去（否则下一按就直接走了）
+    if (closeHostDrawer()) {
+      pushSentinel()
+      return
+    }
+    // 3) 全都关着：第一次只提示，3 秒内再按才真的离开
+    var now = Date.now()
+    if (backWarnAt && now - backWarnAt < BACK_WARN_MS) {
+      backWarnAt = 0
+      try {
+        window.history.back()
+      } catch (e) {
+        /* 没有更早的历史了，就留在原页 */
+      }
+      return
+    }
+    backWarnAt = now
+    pushSentinel()
+    showToast('再按一次返回就离开')
+  }
+
+  function setupBackGuard() {
+    if (!histReady()) return
+    if (backInstalled) return
+    // 只有手机端接管：桌面浏览器的返回键本来就带「后退一步」的预期
+    // （__dshMyPhoneForceMobile 是测试缝：Node 里没有 UA / matchMedia，判不出手机）
+    if (!IS_MOBILE && !window.__dshMyPhoneForceMobile) return
+    backInstalled = true
+    backExpect = ''
+    backWarnAt = 0
+    pushSentinel()
+    window.__dshMyPhoneBack = { arm: pushSentinel, fire: onBack }
+    try {
+      window.addEventListener('popstate', onBack)
+    } catch (e) {
+      /* 忽略 */
+    }
+  }
+
+  // 测试缝：Node 里判不出手机（没有 UA / matchMedia），这里给测试一个手动布防的口子
+  window.__dshMyPhoneBackArm = function () {
+    window.__dshMyPhoneForceMobile = true
+    setupBackGuard()
+  }
+
+  // ---------- v1.8.57：抽屉跟手滑动关闭（第 6 / 7 条） ----------
+  // 三种抽屉共用一套：底部管理面板（向下拖）、宿主左侧导航（向左拖）、
+  // 宿主右侧面板（向右拖）。判定轴：横竖哪个先超过 8px 就定死，另一轴不抢。
+  // 用「属性/类名判定」而不是选择器字符串：一来老浏览器上稳定，二来纯 DOM 测试里
+  // 造出来的假节点不需要实现 matches()/closest()。
+  var SWIPE_MIN = 72
+  // 热区划出：只在「三个抽屉全关」时生效，且只认屏幕中间 70% 这一条。
+  // 不做跟手 —— 原点在屏幕中间、抽屉在屏幕外，跟手会让手指和抽屉的位置对不上，
+  // 所以一律「过阈值就直接动画展开」。
+  var OPEN_MIN = 60
+  var HOT_LO = 0.15
+  var HOT_HI = 0.85
+  function raf(fn) {
+    try {
+      if (window.requestAnimationFrame) window.requestAnimationFrame(fn)
+      else setTimeout(fn, 16)
+    } catch (e) {
+      setTimeout(fn, 16)
+    }
+  }
+  // 构建工具给宿主的类名加了哈希前缀（如 mP3x-q_sidebarCol），只认结尾这一段
+  function clsSuffix(n, suffix) {
+    var c = ' ' + String((n && n.className) || '') + ' '
+    return c.indexOf('_' + suffix + ' ') >= 0
+  }
+  function rectW(n) {
+    try {
+      var r = n.getBoundingClientRect ? n.getBoundingClientRect() : null
+      return r && r.width ? Number(r.width) : 0
+    } catch (e) {
+      return 0
+    }
+  }
+  // 横屏（宽度 > 768）时宿主不把左栏当抽屉，它只是一个普通网格列：
+  // 收起 = 56px 窄条、展开 = 280px。所以「开着」只能靠当前宽度判断。
+  function leftColOpen(n) {
+    return clsSuffix(n, 'sidebarCol') && rectW(n) > 120
+  }
+  function findLeftCol() {
+    var col = findEl(function (n) { return clsSuffix(n, 'sidebarCol') })
+    return col && rectW(col) > 120 ? col : null
+  }
+  function anyOpen() {
+    if (panel && panel.isOpen && panel.isOpen()) return true
+    if (findEl(isLeftDrawer)) return true
+    if (findEl(isRightDrawer)) return true
+    return !!findLeftCol()
+  }
+  function toggleOf(kind) {
+    var attr = kind === 'left' ? 'data-sidebar-toggle' : 'data-sidebar-right-toggle'
+    // 收起态下宿主的抽屉容器往往没有 role/aria-modal（isLeftDrawer 认不出来），
+    // 所以这里要用更松的定位：抽屉容器（data-shortcut-modal=sidebar）或横屏的左栏列。
+    var host = null
+    if (kind === 'left') {
+      host =
+        findEl(isLeftDrawer) ||
+        findEl(function (n) { return attrOf(n, 'data-shortcut-modal') === 'sidebar' }) ||
+        findEl(function (n) { return clsSuffix(n, 'sidebarCol') })
+    } else {
+      host = findEl(isRightDrawer) || findEl(function (n) { return attrOf(n, 'data-sidebar-right-panel') !== null })
+    }
+    var btn = host && walkEls(host, function (n) { return attrOf(n, attr) !== null })
+    if (!btn) btn = findEl(function (n) { return attrOf(n, attr) !== null })
+    return (btn && btn.click) ? btn : null
+  }
+  // 展开：先让宿主翻状态，再给容器一个 28px 的滑入 + 淡入，避免硬跳。
+  function openSide(kind) {
+    var btn = toggleOf(kind)
+    if (btn) btn.click()
+    var el = kind === 'left' ? (findLeftCol() || findEl(isLeftDrawer)) : findEl(isRightDrawer)
+    if (!el || !el.style) return
+    var from = kind === 'left' ? -28 : 28
+    try {
+      el.style.transition = 'none'
+      el.style.transform = 'translateX(' + from + 'px)'
+      el.style.opacity = '0.5'
+    } catch (e) {
+      return
+    }
+    raf(function () {
+      try {
+        el.style.transition = 'transform .2s ease, opacity .2s ease'
+        el.style.transform = 'translateX(0px)'
+        el.style.opacity = '1'
+      } catch (e) {
+        /* 忽略 */
+      }
+      setTimeout(function () {
+        try {
+          el.style.transition = ''
+          el.style.transform = ''
+          el.style.opacity = ''
+        } catch (e) {
+          /* 忽略 */
+        }
+      }, 260)
+    })
+  }
+  function clsHas(n, name) {
+    var c = ' ' + String((n && n.className) || '') + ' '
+    return c.indexOf(' ' + name + ' ') >= 0
+  }
+  // 真实的 getAttribute 缺属性时返回 null；测试用的假节点返回 undefined，
+  // 统一成 null，否则「!== null」会把每个元素都判成「有这个属性」。
+  function attrOf(n, k) {
+    var v
+    try {
+      v = n && n.getAttribute ? n.getAttribute(k) : null
+    } catch (e) {
+      v = null
+    }
+    return v === undefined ? null : v
+  }
+  function eachUp(node, fn) {
+    var n = node
+    while (n && n.nodeType === 1) {
+      if (fn(n)) return n
+      n = n.parentNode
+    }
+    return null
+  }
+  // 左侧抽屉 = 宿主把侧栏当「模态抽屉」的状态：role=dialog + aria-modal=true。
+  // 但宿主自己也有别的模态（确认框、命令面板）同样是这一对属性 —— 那些不该被拖走，
+  // 所以再要求它「里面真有一个侧栏收起键」或者带 data-shortcut-modal=sidebar。
+  function isLeftDrawer(n) {
+    if (attrOf(n, 'role') !== 'dialog' || attrOf(n, 'aria-modal') !== 'true') return false
+    if (attrOf(n, 'data-shortcut-modal') === 'sidebar') return true
+    return !!walkEls(n, function (x) { return attrOf(x, 'data-sidebar-toggle') !== null })
+  }
+  function isRightDrawer(n) {
+    return attrOf(n, 'data-sidebar-right-panel') !== null && attrOf(n, 'data-sidebar-right-open') !== null
+  }
+  function walkEls(root, fn) {
+    if (!root) return null
+    var kids = (root.children || [])
+    for (var i = 0; i < kids.length; i += 1) {
+      var k = kids[i]
+      if (!k || k.nodeType !== 1) continue
+      if (fn(k)) return k
+      var hit = walkEls(k, fn)
+      if (hit) return hit
+    }
+    return null
+  }
+  function findEl(pred) {
+    return walkEls(document.body, pred) || walkEls(document.documentElement, pred)
+  }
+
+  function setupSwipeDismiss() {
+    if (!document.addEventListener) return
+    if (window.__dshMyPhoneSwipe) return
+    window.__dshMyPhoneSwipe = true
+    var drag = null
+    // 收尾。旧写法是「先把 transition 清空、再把 transform 清空」——那是同步的，
+    // 抽屉会瞬间弹回原位，而 React 收起要等下一帧，于是中间至少画出一帧
+    // 「完全打开的抽屉」→ 用户看到的「闪回原来宽度然后再关闭」。
+    // 现在一律：先把内联终态写成与宿主收起后完全相同的位置，等动画跑完再清内联。
+    function finish(commit) {
+      var d = drag
+      drag = null
+      if (!d) return
+      var el = d.el
+      function clear() {
+        try {
+          el.style.transition = ''
+          el.style.transform = ''
+          el.style.opacity = ''
+        } catch (e) {
+          /* 忽略 */
+        }
+      }
+      if (!commit) {
+        // 回弹：先挂上过渡，再把内联 transform 清掉 —— 浏览器会从当前位移
+        // 平滑过渡回 CSS 默认位置（0），过渡跑完再把 transition 也清掉。
+        try {
+          el.style.transition = 'transform .18s ease'
+          el.style.transform = ''
+        } catch (e) {
+          /* 忽略 */
+        }
+        setTimeout(function () {
+          try {
+            el.style.transition = ''
+          } catch (e) {
+            /* 忽略 */
+          }
+        }, 220)
+        return
+      }
+      if (d.kind === 'sheet') {
+        clear()
+        if (panel && panel.close) panel.close()
+        return
+      }
+      var btn = toggleOf(d.kind)
+      if (!btn) {
+        clear()
+        return
+      }
+      try {
+        el.style.transition = 'transform .22s ease'
+        // 与宿主收起后的位置一致：左抽屉 -100%、右面板 +100%
+        el.style.transform = d.kind === 'left' ? 'translateX(-100%)' : 'translateX(100%)'
+      } catch (e) {
+        /* 忽略 */
+      }
+      btn.click()
+      setTimeout(clear, 300)
+    }
+
+    // 真正认手势的只有这里：pointer 与 touch 两套事件共用 begin/step/stop。
+    // 为什么要两套：手机上宿主的抽屉/停靠区里有 touchmove + preventDefault（防回弹、
+    // 防下拉刷新），浏览器会把我们的 pointermove 降级成 pointercancel，结果「手指动了
+    // 抽屉不动」。触屏一律走 touch 事件，鼠标走 pointer 事件，互不打架。
+    var viaTouch = false
+
+    function begin(target, x, y) {
+      if (drag) return
+      if (!target) return
+      var kind = ''
+      var el = null
+      if (panel && panel.isOpen && panel.isOpen()) {
+        // 整条卡片的「把手区」= 标题条 + 页签条。用户反馈「连接的弹窗也要能直接往下滑」，
+        // 意思是别只有一条窄窄的标题栏能拖，页签那一排也该算。
+        var grip = eachUp(target, function (n) {
+          return clsHas(n, 'dmp-head') || clsHas(n, 'dmp-tabs')
+        })
+        if (grip) {
+          kind = 'sheet'
+          el = eachUp(target, function (n) { return clsHas(n, 'dmp-card') })
+        }
+      }
+      if (!kind) {
+        var left = eachUp(target, isLeftDrawer)
+        if (left) {
+          kind = 'left'
+          el = left
+        } else {
+          var right = eachUp(target, isRightDrawer)
+          if (right) {
+            kind = 'right'
+            el = right
+          }
+        }
+      }
+      if (!kind && eachUp(target, leftColOpen)) {
+        // 横屏的左栏：宿主没把它当抽屉（844 > 768），它是普通网格列。
+        // 它的「收起」是变 56px 窄条，展开是 280px，跟手只改列宽、不好看，所以：
+        // 只在往左拖的时候记一个手势，过阈值就交给 toggleOf('left')。
+        kind = 'leftcol'
+      }
+      if (!kind) {
+        // 全关状态 + 中间热区：左划开左栏、右划开右面板。不做跟手。
+        // 只在手机端生效 —— 桌面上用鼠标从页面中间拖是「选中/拖拽」，不该弹抽屉。
+        if (!IS_MOBILE && !window.__dshMyPhoneForceMobile) return
+        if (anyOpen()) return
+        var vw0 = vw()
+        if (x > vw0 * HOT_LO && x < vw0 * HOT_HI) {
+          drag = { kind: 'hot', el: null, x0: x, y0: y, axis: '', dx: 0, dy: 0 }
+          return
+        }
+        return
+      }
+      drag = {
+        kind: kind,
+        el: el,
+        x0: x,
+        y0: y,
+        axis: '',
+        dx: 0,
+        dy: 0,
+      }
+    }
+
+    function step(ev, x, y) {
+      if (!drag) return
+      var dx = x - drag.x0
+      var dy = y - drag.y0
+      drag.dx = dx
+      drag.dy = dy
+      if (!drag.axis) {
+        if (Math.abs(dy) < 8 && Math.abs(dx) < 8) return
+        // 底部抽屉是纵向的；左右抽屉是横向的。反轴直接放弃，别抢滚动。
+        if (drag.kind === 'sheet') {
+          if (Math.abs(dy) < Math.abs(dx)) {
+            drag = null
+            return
+          }
+          drag.axis = 'y'
+        } else if (drag.kind === 'hot' || drag.kind === 'leftcol') {
+          // 热区/横屏左栏是从「页面内容」起手的，误触成本比在抽屉上高得多，
+          // 所以要求横向明显占优（1.6 倍）才接管，否则让位给滚动。
+          if (Math.abs(dx) < Math.abs(dy) * 1.6) {
+            drag = null
+            return
+          }
+          drag.axis = 'x'
+        } else {
+          if (Math.abs(dx) < Math.abs(dy)) {
+            drag = null
+            return
+          }
+          drag.axis = 'x'
+        }
+      }
+      // 轴锁定之后才拦默认行为：早点拦会连「正常滚动」一起吃掉。
+      if (viaTouch && ev && ev.cancelable && ev.preventDefault) {
+        try {
+          ev.preventDefault()
+        } catch (e) {
+          /* 忽略 */
+        }
+      }
+      var v = drag.axis === 'y' ? dy : dx
+      if (drag.kind === 'hot' || drag.kind === 'leftcol') {
+        // 只判手势，不做跟手：没东西可跟（左栏跟手等于每帧改列宽，整页重排会卡）
+        return
+      }
+      try {
+        drag.el.style.transition = 'none'
+        if (drag.axis === 'y') {
+          // 往下拖才跟手；往上拖不动（抽屉已经贴底了）
+          drag.el.style.transform = 'translateY(' + Math.min(v > 0 ? v : 0, 400) + 'px)'
+        } else if (drag.kind === 'left') {
+          // 左侧抽屉：往左拖（负值）才跟手
+          drag.el.style.transform = 'translateX(' + Math.max(v < 0 ? v : 0, -400) + 'px)'
+        } else {
+          // 右侧抽屉：往右拖（正值）才跟手 —— 也就是「拖回右边去」
+          drag.el.style.transform = 'translateX(' + Math.min(v > 0 ? v : 0, 400) + 'px)'
+        }
+      } catch (e) {
+        /* 忽略 */
+      }
+    }
+
+    function stop() {
+      if (!drag) return
+      var axis = drag.axis
+      var v = axis === 'y' ? drag.dy : drag.dx
+      if (drag.kind === 'hot') {
+        drag = null
+        if (axis !== 'x') return
+        if (v < -OPEN_MIN) openSide('left')
+        else if (v > OPEN_MIN) openSide('right')
+        return
+      }
+      if (drag.kind === 'leftcol') {
+        drag = null
+        if (axis !== 'x') return
+        // 横屏左栏往左拉、过阈值就收成 56px 窄条
+        if (v < -OPEN_MIN) {
+          var lbtn = toggleOf('left')
+          if (lbtn) lbtn.click()
+        }
+        return
+      }
+      var commit = false
+      if (axis === 'y') commit = v > SWIPE_MIN
+      else if (drag.kind === 'left') commit = v < -SWIPE_MIN
+      else commit = v > SWIPE_MIN
+      finish(commit)
+    }
+
+    // ---- 鼠标 / 触控笔 ----
+    function onDown(ev) {
+      // 触屏交给下面的 touch 分支，避免同一次手势被处理两遍
+      if (ev && ev.pointerType === 'touch') return
+      if (!ev || !ev.target) return
+      viaTouch = false
+      begin(ev.target, Number(ev.clientX || 0), Number(ev.clientY || 0))
+    }
+    function onMove(ev) {
+      if (viaTouch) return
+      step(ev, Number(ev.clientX || 0), Number(ev.clientY || 0))
+    }
+    function onUp() {
+      if (viaTouch) return
+      stop()
+    }
+
+    // ---- 触屏 ----
+    function t0(ev) {
+      var t = ev && ((ev.touches && ev.touches[0]) || (ev.changedTouches && ev.changedTouches[0]))
+      if (!t || !ev.target) return null
+      return { t: t, target: ev.target }
+    }
+    function onTouchStart(ev) {
+      var p = t0(ev)
+      if (!p) return
+      if (drag) return
+      // 双指（缩放图片 / 双指滚动）一律不接管
+      var n = (ev && ev.touches) ? Number(ev.touches.length) : 1
+      if (n > 1) return
+      viaTouch = true
+      begin(p.target, Number(p.t.clientX || 0), Number(p.t.clientY || 0))
+    }
+    function onTouchMove(ev) {
+      var n = (ev && ev.touches) ? Number(ev.touches.length) : 1
+      if (n > 1) {
+        // 中途变成双指：立刻放弃这一次手势，别让抽屉停在半开
+        if (drag && drag.el && drag.el.style) {
+          try {
+            drag.el.style.transition = ''
+            drag.el.style.transform = ''
+          } catch (e) {
+            /* 忽略 */
+          }
+        }
+        drag = null
+        return
+      }
+      var p = t0(ev)
+      if (!p) return
+      step(ev, Number(p.t.clientX || 0), Number(p.t.clientY || 0))
+    }
+    function onTouchEnd() {
+      if (!viaTouch) return
+      stop()
+      viaTouch = false
+    }
+
+    document.addEventListener('pointerdown', onDown, true)
+    document.addEventListener('pointermove', onMove, true)
+    document.addEventListener('pointerup', onUp, true)
+    document.addEventListener('pointercancel', onUp, true)
+    if (window.addEventListener) {
+      // touchmove 必须 passive:false，否则 preventDefault 无效、手势仍被浏览器拿走
+      try {
+        document.addEventListener('touchstart', onTouchStart, { capture: true, passive: true })
+        document.addEventListener('touchmove', onTouchMove, { capture: true, passive: false })
+        document.addEventListener('touchend', onTouchEnd, { capture: true, passive: true })
+        document.addEventListener('touchcancel', onTouchEnd, { capture: true, passive: true })
+      } catch (e) {
+        document.addEventListener('touchstart', onTouchStart, true)
+        document.addEventListener('touchmove', onTouchMove, true)
+        document.addEventListener('touchend', onTouchEnd, true)
+        document.addEventListener('touchcancel', onTouchEnd, true)
+      }
+    }
+  }
+
   function clamp01(n) {
     return Math.min(1, Math.max(0, n))
   }
@@ -1203,6 +1874,10 @@ var bubbleBusyTimer = 0
     loadAudio()
     bindAudioUnlock()
     refresh()
+    // v1.8.57：视口高度写进 --dmp-vv-h（键盘 / 工具栏伸缩时只有 visualViewport 会变）
+    syncViewportVar()
+    setupBackGuard()
+    setupSwipeDismiss()
     // v1.8.32：球默认透明，等第一帧快照到了再显形；2.5 秒兜底（快照拿不到也要能点开面板重新扫码）
     setTimeout(revealBall, 2500)
     // 推送：SSE 到了就用它，断了自动重连；实在连不上才退回 6 秒一次轮询
@@ -1484,7 +2159,27 @@ var bubbleBusyTimer = 0
         openPanelDomOnly()
       }
     })
-    window.addEventListener('resize', applyPos)
+    window.addEventListener('resize', function () {
+      syncViewportVar()
+      applyPos()
+    })
+    // v1.8.56：软键盘 / 浏览器工具栏伸缩时只有 visualViewport 会动，球和气泡要跟着重算，
+    // 否则键盘把球盖住、气泡和球错位（手机上最常见的就是「点不到球」）。
+    // v1.8.57：顺便把可用高度写进 --dmp-vv-h，弹窗的最大高度跟着让位。
+    try {
+      if (window.visualViewport) {
+        window.visualViewport.addEventListener('resize', function () {
+          syncViewportVar()
+          applyPos()
+          placeBubble()
+        })
+        window.visualViewport.addEventListener('scroll', function () {
+          placeBubble()
+        })
+      }
+    } catch (e) {
+      /* 旧的浏览器没有 visualViewport，忽略 */
+    }
 
     // 音效引擎由独立脚本提供（src/audio.js）：先拉它，拉到就能出声，拉不到就静音跑
     try {
@@ -1552,7 +2247,7 @@ var bubbleBusyTimer = 0
       '#dmp-panel .dmp-head img{width:30px;height:27px;object-fit:contain}',
       '#dmp-panel .dmp-title{flex:1;font-size:15.5px;font-weight:800;letter-spacing:.2px}',
       '#dmp-panel .dmp-x{border:0;background:#eef5f9;color:#4a5f70;width:28px;height:28px;border-radius:999px;cursor:pointer;font-size:15px;line-height:1}',
-      '#dmp-panel .dmp-x:hover{background:#e0eef5}',
+      '@media (hover:hover){ #dmp-panel .dmp-x:hover{background:#e0eef5} }',
       // v1.8.25：三个页签平分整行（flex:1），不再按文字长短各占一块、右边留空
       '#dmp-panel .dmp-tabs{display:flex;gap:0;padding:10px 16px 0;background:#fff}',
       '#dmp-panel .dmp-tab{flex:1 1 0;min-width:0;border:0;background:transparent;color:#5c7284;font:600 13.5px/1 inherit;padding:9px 4px;border-radius:10px;cursor:pointer;text-align:center}',
@@ -1598,13 +2293,13 @@ var bubbleBusyTimer = 0
       '#dmp-panel .dmp-link code{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;',
       '  font:11.5px/1.5 ui-monospace,Menlo,monospace;color:#26485c}',
       '#dmp-panel button.mini{border:1px solid #cfe4ec;background:#fff;color:#0a5f75;font:700 11.5px/1 inherit;padding:6px 9px;border-radius:8px;cursor:pointer}',
-      '#dmp-panel button.mini:hover{background:#eaf7fb}',
+      '@media (hover:hover){ #dmp-panel button.mini:hover{background:#eaf7fb} }',
       '#dmp-panel button.primary:not(.btn){display:block;width:100%;margin:14px auto 0;max-width:268px;border:0;cursor:pointer;',
       '  background:linear-gradient(145deg,#2a86a3,#0a5f75);color:#fff;font:800 14.5px/1 inherit;padding:13px 18px;border-radius:13px;',
       '  box-shadow:0 8px 20px rgba(10,95,117,.28)}',
       '#dmp-panel button.primary:not(.btn):disabled{opacity:.6;cursor:default}',
       '#dmp-panel button.ghost{border:0;background:transparent;color:#5f7688;font:700 12px/1 inherit;cursor:pointer;padding:8px}',
-      '#dmp-panel button.ghost:hover{color:#0a5f75}',
+      '@media (hover:hover){ #dmp-panel button.ghost:hover{color:#0a5f75} }',
       '#dmp-panel .dmp-center{text-align:center}',
       '#dmp-panel .row{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid #eaf2f6}',
       '#dmp-panel .row:last-child{border-bottom:0}',
@@ -1616,7 +2311,7 @@ var bubbleBusyTimer = 0
       '#dmp-panel .dmp-q{position:relative;display:inline-flex;align-items:center;justify-content:center;width:11px;height:11px;padding:0;border-radius:50%;border:0;background:linear-gradient(145deg,#7fd9e6,#2aa7bb);color:#fff;cursor:help;user-select:none;box-shadow:0 1px 2px rgba(11,127,140,.32);flex:0 0 auto;vertical-align:middle}',
       '#dmp-panel .dmp-q svg{width:7px;height:7px;display:block;pointer-events:none}',
       '#dmp-panel .dmp-q::before{content:"";position:absolute;inset:-9px;border-radius:50%}',
-      '#dmp-panel .dmp-q:hover{filter:brightness(1.08)}',
+      '@media (hover:hover){ #dmp-panel .dmp-q:hover{filter:brightness(1.08)} }',
       // ---- v1.8.0 视觉提升（统一 token，覆盖上面的旧值） ----
       '#dmp-panel{--ink:#0d2436;--ink2:#43606f;--ink3:#7d93a8;--line:#e3eef4;--line2:#eef6fa;--brand:#1a6fe0;--brand2:#0e8fa8;--soft:#f5f9ff}',
       '#dmp-panel .dmp-card{border-radius:22px;box-shadow:0 30px 80px rgba(6,24,36,.34);animation:dmp-pop .22s cubic-bezier(.22,1.2,.36,1)}',
@@ -1624,7 +2319,7 @@ var bubbleBusyTimer = 0
       '#dmp-panel .dmp-title{font:800 15px/1.3 system-ui;color:var(--ink);letter-spacing:.01em}',
       '#dmp-panel .dmp-tabs{gap:4px;border-bottom:1px solid var(--line2)}',
       '#dmp-panel .dmp-tab{position:relative;transition:color .16s ease,background .16s ease}',
-      '#dmp-panel .dmp-tab:hover{color:#20455a}',
+      '@media (hover:hover){ #dmp-panel .dmp-tab:hover{color:#20455a} }',
       '#dmp-panel .dmp-tab.on::after{content:"";position:absolute;left:12px;right:12px;bottom:-1px;height:2px;border-radius:2px;background:var(--brand)}',
       '#dmp-panel h4{margin:20px 0 6px;font:800 11.5px/1 system-ui;color:var(--ink3);letter-spacing:.1em;text-transform:uppercase;display:flex;align-items:center;gap:5px}',
       '#dmp-panel h4 .dmp-q{align-self:center;margin:0}',
@@ -1639,19 +2334,19 @@ var bubbleBusyTimer = 0
       '#dmp-panel button{transition:transform .12s ease,box-shadow .18s ease,background .16s ease,border-color .16s ease}',
       '#dmp-panel button:active{transform:scale(.97)}',
       '#dmp-panel .primary:not(.btn),#dmp-panel .btn.big{background:linear-gradient(145deg,#1f7bf0,#1358c8);border:0;color:#fff;font:800 14px/1.2 system-ui;padding:12px 16px;border-radius:12px;box-shadow:0 12px 24px rgba(26,111,224,.28)}',
-      '#dmp-panel .primary:not(.btn):hover,#dmp-panel .btn.big:hover{box-shadow:0 14px 28px rgba(11,127,140,.34);transform:translateY(-1px)}',
+      '@media (hover:hover){ #dmp-panel .primary:not(.btn):hover,#dmp-panel .btn.big:hover{box-shadow:0 14px 28px rgba(11,127,140,.34);transform:translateY(-1px)} }',
       '#dmp-panel .mini,#dmp-panel .btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;height:30px;padding:0 12px;border-radius:9px;border:1px solid var(--line);background:#fff;color:var(--ink2);font:700 12px/1 system-ui;cursor:pointer;transition:background .15s ease,border-color .15s ease,color .15s ease,box-shadow .15s ease}',
-      '#dmp-panel .btn:hover,#dmp-panel .mini:hover{border-color:#c9e2ef;background:#f7fbfd}',
+      '@media (hover:hover){ #dmp-panel .btn:hover,#dmp-panel .mini:hover{border-color:#c9e2ef;background:#f7fbfd} }',
       '#dmp-panel .btn.primary{background:linear-gradient(145deg,#1f7bf0,#1358c8);border-color:transparent;color:#fff;box-shadow:0 6px 14px rgba(26,111,224,.24)}',
       '#dmp-panel .btn.warn{border-color:#f2cf9a;background:#fff9f0;color:#b45309}',
-      '#dmp-panel .btn.warn:hover{background:#fff4e3}',
+      '@media (hover:hover){ #dmp-panel .btn.warn:hover{background:#fff4e3} }',
       '#dmp-panel .btn.danger{border-color:#f0c3bd;background:#fff7f6;color:#c0271b}',
-      '#dmp-panel .btn.danger:hover{background:#ffefed}',
+      '@media (hover:hover){ #dmp-panel .btn.danger:hover{background:#ffefed} }',
       '#dmp-panel .btn.ghost{border-color:transparent;background:transparent;color:var(--ink3)}',
       '#dmp-panel .dmp-input{flex:1;min-width:0;height:30px;padding:0 10px;border-radius:9px;border:1px solid #dcebf2;background:#fff;font:12.5px/1 system-ui;color:var(--ink);outline:none}',
       '#dmp-panel .dmp-input:focus{border-color:var(--brand);box-shadow:0 0 0 3px rgba(26,111,224,.12)}',
       '#dmp-panel .dmp-input::placeholder{color:#a8bccb}',
-      '#dmp-panel .mini:hover{background:var(--soft);border-color:#bfe4ee}',
+      '@media (hover:hover){ #dmp-panel .mini:hover{background:var(--soft);border-color:#bfe4ee} }',
       '#dmp-panel .pill{border-radius:999px;font:700 11.5px/1 system-ui}',
       '#dmp-panel .dmp-link{border:1px solid var(--line);background:var(--soft);border-radius:10px;padding:8px 10px}',
       '#dmp-panel .dmp-link code{font:12px/1.5 ui-monospace,Menlo,monospace;color:var(--ink2);font-variant-numeric:tabular-nums}',
@@ -1660,7 +2355,7 @@ var bubbleBusyTimer = 0
       '#dmp-panel .dmp-hint{color:var(--ink3)}',
       '#dmp-panel *::-webkit-scrollbar{width:8px;height:8px}',
       '#dmp-panel *::-webkit-scrollbar-thumb{background:#d6e6ee;border-radius:999px}',
-      '#dmp-panel *::-webkit-scrollbar-thumb:hover{background:#bcdfea}',
+      '@media (hover:hover){ #dmp-panel *::-webkit-scrollbar-thumb:hover{background:#bcdfea} }',
       '#dmp-panel *::-webkit-scrollbar-track{background:transparent}',
       // v1.8.28：红点缩小，动效改成「若隐若现」——原来是戳出去的阴影圈（像在闪），
       // 现在改成整颗球自己的透明度轻微呼吸，安静很多。
@@ -1676,7 +2371,7 @@ var bubbleBusyTimer = 0
       '#dmp-panel input[type=range]::-moz-range-track{height:4px;border-radius:999px;background:#cfe9ef}',
       '#dmp-panel input[type=range]::-moz-range-thumb{width:14px;height:14px;border-radius:50%;background:#fff;border:2px solid #0b7f8c}',
       '#dmp-w-img{transform-origin:50% 100%;transition:transform .34s cubic-bezier(.34,1.56,.64,1),box-shadow .34s ease}',
-      '#dsh-my-phone-widget:hover .dmp-w-img{transform:scale(1.24) translateY(0);box-shadow:0 26px 52px rgba(8,38,56,.38)}',
+      '@media (hover:hover){ #dsh-my-phone-widget:hover .dmp-w-img{transform:scale(1.24) translateY(0);box-shadow:0 26px 52px rgba(8,38,56,.38)} }',
       '#dsh-my-phone-widget:active .dmp-w-img{transform:scale(.9)}',
       '#dsh-my-phone-widget{overflow:visible!important}',
       '#dsh-my-phone-widget .dmp-w-img{backface-visibility:hidden}',
@@ -1715,10 +2410,10 @@ var bubbleBusyTimer = 0
       '#dmp-panel .dmp-infotip{position:fixed;z-index:2147483647;display:none;width:214px;padding:10px 12px;border-radius:12px;background:#fff;color:var(--ink);border:1px solid #dfeaf1;font:400 11.5px/1.6 system-ui;box-shadow:0 14px 30px rgba(6,24,36,.16);pointer-events:none}',
       '#dmp-panel .dmp-infotip::before{content:"";position:absolute;left:-4px;top:12px;width:7px;height:7px;background:#fff;border-left:1px solid #dfeaf1;border-bottom:1px solid #dfeaf1;transform:rotate(45deg)}',
       '#dmp-panel .pick{width:100%;text-align:left;border:1px solid #cfe4ec;border-radius:8px;padding:7px 9px;background:#fff;color:#0d2130;font:12.5px/1.4 system-ui;cursor:pointer}',
-      '#dmp-panel .pick:hover{border-color:#8fd3e2}',
+      '@media (hover:hover){ #dmp-panel .pick:hover{border-color:#8fd3e2} }',
       '#dmp-panel .picklist{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:9;background:#fff;border:1px solid #cfe4ec;border-radius:10px;box-shadow:0 12px 28px rgba(8,38,56,.18);padding:4px;display:none}',
       '#dmp-panel .pickopt{display:block;width:100%;text-align:left;border:0;background:transparent;color:#0d2130;font:12.5px/1.4 system-ui;padding:7px 9px;border-radius:7px;cursor:pointer}',
-      '#dmp-panel .pickopt:hover{background:#f1f9fc}',
+      '@media (hover:hover){ #dmp-panel .pickopt:hover{background:#f1f9fc} }',
       '#dmp-panel .pickopt.on{background:#e4f6fa;color:#0a5f75;font-weight:700}',
       '#dmp-panel .picklist.up{top:auto;bottom:calc(100% + 4px)}',
       '#dmp-panel .row .grow{flex:1;min-width:0}',
@@ -1728,13 +2423,20 @@ var bubbleBusyTimer = 0
       '#dmp-panel .pill:active{transform:scale(.97)}',
       '#dmp-panel .pill.on{background:#0a7a4b;color:#fff;box-shadow:0 6px 14px rgba(10,122,75,.22)}',
       '#dmp-panel .pill.off{background:#eef4f8;color:#43606f;border-color:#dceaf1}',
-      '#dmp-panel .pill.off:hover{background:#e6eff6}',
+      '@media (hover:hover){ #dmp-panel .pill.off:hover{background:#e6eff6} }',
       '#dmp-panel .pill.hot{background:#c0271b;color:#fff;box-shadow:0 6px 14px rgba(192,39,27,.22)}',
       '#dmp-panel .seg{display:flex;gap:5px;flex-wrap:wrap}',
       '#dmp-panel .seg button{display:inline-flex;align-items:center;justify-content:center;height:30px;min-width:44px;border:1px solid #d8e7ee;background:#fff;color:#43606f;font:700 12px/1 system-ui;padding:0 11px;border-radius:9px;cursor:pointer;transition:background .14s ease,border-color .14s ease,color .14s ease,transform .1s ease}',
       '#dmp-panel .seg button:active{transform:scale(.97)}',
       '#dmp-panel .seg button.on{background:#e4f6fa;border-color:#a8d9e5;color:#0a5f75}',
       '#dmp-panel .foot{padding:10px 16px;background:#fff;border-top:1px solid #e3eef4;font-size:11px;color:#7b8fa1;text-align:center}',
+      // v1.8.57：返回键误触提示。跟面板同层（都是 2147483647），居中靠下，
+      // 2.5 秒自己淡出；不挡任何点击（pointer-events:none）。
+      '.dmp-toast{position:fixed;left:50%;bottom:calc(28px + env(safe-area-inset-bottom,0px));z-index:2147483647;',
+      '  transform:translateX(-50%);max-width:min(78vw,420px);padding:10px 16px;border-radius:999px;',
+      '  background:rgba(10,26,38,.92);color:#fff;font:700 13px/1.5 system-ui,-apple-system,"PingFang SC",sans-serif;',
+      '  text-align:center;pointer-events:none;display:none;opacity:0;transition:opacity .22s ease;',
+      '  box-shadow:0 12px 30px rgba(6,24,36,.3)}',
     ].join('\n')
     document.documentElement.appendChild(st)
   }
@@ -1801,6 +2503,8 @@ var bubbleBusyTimer = 0
     // v1.8.33：「连接」页的两张二维码卡片，哪一张在前。'' = 自动（有局域网就用局域网）
     var qrSide = ''
     var ticker = 0
+    // v1.8.57：面板开着时自己压一条历史，专门用来接住手机的返回键（第一下只关面板）。
+    var panelOwn = false
     var root = h('div', { id: 'dmp-panel' })
     root.style.display = 'none'
     var back = h('div', { class: 'dmp-back', onclick: close })
@@ -1830,6 +2534,13 @@ var bubbleBusyTimer = 0
       ticker = 0
       document.removeEventListener('keydown', onKey)
       window.removeEventListener('dsh-my-phone:closepanel', close)
+      // v1.8.57：面板自己压了一条历史（用来接住返回键）。不是从返回键关的话，
+      // 得把那条历史弹掉，否则每开关一次面板就多一条，用户连按返回要点好几下才离开。
+      if (panelOwn && !closingFromBack) {
+        panelOwn = false
+        popOwnEntry()
+      }
+      panelOwn = false
     }
     function onKey(ev) {
       if (ev.key === 'Escape') close()
@@ -1853,6 +2564,11 @@ var bubbleBusyTimer = 0
       ticker = setInterval(tickTtl, 1000)
       document.addEventListener('keydown', onKey)
       window.addEventListener('dsh-my-phone:closepanel', close)
+      // v1.8.57：面板开着时压一条历史，返回键第一下只关面板（第 4 条）
+      if (!panelOwn && histReady()) {
+        panelOwn = true
+        pushSentinel()
+      }
     }
 
     // 每秒只需要更新卡片下面那行「m:ss 后失效」—— 以前是整块 render() 重建 DOM，
@@ -2144,6 +2860,18 @@ var bubbleBusyTimer = 0
       var out = []
       if (remote) {
         var d = remote.device || {}
+        // 用户要求：横屏全屏 / 恢复竖屏 / 继续使用 DSH 三个按钮放到「这台手机已连上这台电脑」
+        // 上面，方便看和点（下面这些是只读信息，不急着看）
+        out.push(orientBtns())
+        out.push(
+          h('button', {
+            class: 'primary',
+            text: '继续使用 DSH',
+            onclick: function () {
+              close()
+            },
+          }),
+        )
         out.push(h('p', { class: 'dmp-lead', text: '这台手机已连上这台电脑' }))
         out.push(
           h('p', {
@@ -2163,16 +2891,6 @@ var bubbleBusyTimer = 0
               },
             }),
           ]),
-        )
-        out.push(orientBtns())
-        out.push(
-          h('button', {
-            class: 'primary',
-            text: '继续使用 DSH',
-            onclick: function () {
-              close()
-            },
-          }),
         )
         return out
       }

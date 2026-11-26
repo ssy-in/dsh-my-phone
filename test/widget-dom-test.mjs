@@ -35,6 +35,7 @@ function mkEl(tag = 'div') {
   const kids = []
   const el = {
     tagName: String(tag).toUpperCase(),
+    nodeType: 1,
     children: kids,
     parentNode: null,
     offsetWidth: 0,
@@ -155,6 +156,39 @@ documentEl.appendChild(headEl)
 documentEl.appendChild(bodyEl)
 
 const docListeners = new Map()
+// v1.8.57：返回键 / 手势测试要能「真的」派发 document 级事件，
+// 也要能看见 window 上挂了哪些监听（改之前 window.addEventListener 是空函数）。
+const winListeners = new Map()
+const historyStack = [{ state: null, url: 'http://192.168.1.107:8096/' }]
+// 测试里没有 remote 这个模块内变量，用「手机端只读快照」开关复位即可
+const flatDoc = () => {
+  const out = []
+  const walk = (n) => {
+    for (const c of n.children || []) {
+      if (!c || c.nodeType === 3) continue
+      out.push(c)
+      walk(c)
+    }
+  }
+  walk(documentEl)
+  return out
+}
+const history = {
+  get state() {
+    return historyStack[historyStack.length - 1].state
+  },
+  pushState(state) {
+    historyStack.push({ state: state === undefined ? null : state, url: '' })
+  },
+  // v1.8.57：长期凭据落地后会调用它把地址栏里的 #_k= 抹掉
+  replaceState(_state, _title, url) {
+    historyStack[historyStack.length - 1].url = String(url || '')
+  },
+  back() {
+    if (historyStack.length > 1) historyStack.pop()
+    window.dispatch('popstate', { state: history.state })
+  },
+}
 const document = {
   documentElement: documentEl,
   head: headEl,
@@ -242,8 +276,19 @@ const window = {
     setItem: (k, v) => storage.set(k, String(v)),
     removeItem: (k) => storage.delete(k),
   },
-  addEventListener: () => {},
-  removeEventListener: () => {},
+  addEventListener: (type, fn) => {
+    if (!winListeners.has(type)) winListeners.set(type, [])
+    winListeners.get(type).push(fn)
+  },
+  removeEventListener: (type, fn) => {
+    const arr = winListeners.get(type) || []
+    const i = arr.indexOf(fn)
+    if (i >= 0) arr.splice(i, 1)
+  },
+  dispatch: (type, ev = {}) => {
+    for (const fn of [...(winListeners.get(type) || [])]) fn({ preventDefault() {}, ...ev })
+  },
+  history,
   dispatchEvent: () => true,
   prompt: () => null,
 }
@@ -275,8 +320,18 @@ class FakeEventSource {
 FakeEventSource.all = []
 
 // ---------- 执行 widget.js ----------
-// 手机端「连接」页会 print location.href（复制连接用），Node 里没有全局 location
-if (!globalThis.location) globalThis.location = { href: 'http://192.168.1.107:8096/#_k=G7' }
+// 手机端「连接」页会 print location.href（复制连接用），Node 里没有全局 location。
+// v1.8.57：顺便带上 hash（模拟配对成功后带着 #_k=… 回到首页），
+// 用来验证「长期凭据落地」这段被删掉的逻辑已经补回来。
+const PASS_KEY_IN_TEST = 'passkey-from-pairing-0123456789'
+if (!globalThis.location) {
+  globalThis.location = {
+    href: `http://192.168.1.107:8096/#_k=${PASS_KEY_IN_TEST}`,
+    hash: `#_k=${PASS_KEY_IN_TEST}`,
+    search: '',
+    pathname: '/',
+  }
+}
 const src = fs.readFileSync(new URL('../src/widget.js', import.meta.url), 'utf8')
 const fn = new Function(
   'window',
@@ -1227,6 +1282,10 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
   const rowIdx = row && row.parentNode ? row.parentNode.children.indexOf(row) : -1
   const dshIdx = dsh && dsh.parentNode ? dsh.parentNode.children.indexOf(dsh) : -1
   check('这一排在「继续使用 DSH」上面', rowIdx >= 0 && dshIdx >= 0 && rowIdx < dshIdx, `row=${rowIdx} dsh=${dshIdx}`)
+  // v1.8.58：三个按钮（横屏全屏 / 恢复竖屏 / 继续使用 DSH）整排挪到「这台手机已连上这台电脑」上面
+  const lead = all.find((n) => String(n.textContent || '').indexOf('这台手机已连上这台电脑') === 0 || String(n.textContent || '') === '这台手机已连上这台电脑')
+  const leadIdx = lead && lead.parentNode === (dsh && dsh.parentNode) ? lead.parentNode.children.indexOf(lead) : -1
+  check('三个按钮都在「这台手机已连上这台电脑」上面', rowIdx >= 0 && dshIdx >= 0 && leadIdx >= 0 && dshIdx < leadIdx, `dsh=${dshIdx} lead=${leadIdx}`)
   let threw = ''
   try {
     if (land) land.dispatch('click')
@@ -1614,6 +1673,197 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
   check('21 同文案的第二次也弹了、也响了（旧版这里被静默吞掉）', bubble.style.opacity === '1' && got22.length === 1, JSON.stringify(got22))
 }
 
+// ---------- 23 返回键两击确认 + 抽屉跟手滑动（v1.8.57） ----------
+// 需求（m24697 原文）：所有抽屉都关着时，第一下返回只弹 2-3 秒 toast，
+// 3 秒内再按一下才真的离开；面板开着时第一下只关面板；左右抽屉往关闭方向拖 72px 就收。
+{
+  panelIs404 = false
+  remoteSnapshot = null
+  const p = document.getElementById('dmp-panel')
+  const all = () => flatDoc()
+  const resetPanel = async () => {
+    for (let i = 0; i < 4; i++) {
+      if (String(p.style.display || '') === 'none') break
+      el.dispatch('click')
+      await tick()
+    }
+  }
+  await resetPanel()
+  window.__dshMyPhoneModeReset()
+  await tick()
+
+  // 布防：先压一条哨兵
+  window.__dshMyPhoneBackArm()
+  check('23 手机端布防后压了一条哨兵历史', historyStack.length >= 2, `历史 ${historyStack.length} 层`)
+
+  // 1) 全都关着：第一下只弹 toast，页面不离开
+  const len0 = historyStack.length
+  window.history.back()
+  await tick()
+  const toast = all().find((n) => String(n.className || '').indexOf('dmp-toast') >= 0)
+  check('23 第一下返回弹出误触提示', !!toast && String(toast.textContent) === '再按一次返回就离开', toast ? String(toast.textContent) : '没有 toast')
+  check('23 第一下返回后仍停在页内（哨兵补回来了）', historyStack.length === len0, `${len0} → ${historyStack.length}`)
+
+  // 2) 3 秒内再按：这次真的走（历史往下退了一层）
+  const len1 = historyStack.length
+  window.history.back()
+  await tick()
+  check('23 3 秒内第二下返回真的往回走了', historyStack.length < len1, `${len1} → ${historyStack.length}`)
+
+  // 3) 面板开着时：第一下只关面板，不动历史
+  for (let i = 0; i < 4; i++) {
+    el.dispatch('click')
+    await tick()
+    if (String(p.style.display || '') === 'flex') break
+  }
+  check('23 面板能打开（前置条件）', String(p.style.display || '') === 'flex', String(p.style.display))
+  const len2 = historyStack.length
+  window.history.back()
+  await tick()
+  check('23 面板开着时第一下返回只关面板', String(p.style.display || '') === 'none', String(p.style.display))
+  check('23 关面板那一下只退掉它自己压的那一条', historyStack.length === len2 - 1, `${len2} → ${historyStack.length}`)
+
+  // 4) 底部抽屉向下拖 100px 松手 → 关闭；只拖 40px → 回弹不关
+  for (let i = 0; i < 4; i++) {
+    el.dispatch('click')
+    await tick()
+    if (String(p.style.display || '') === 'flex') break
+  }
+  const cardEl = all().find((n) => String(n.className || '').indexOf('dmp-card') >= 0)
+  const headEl = all().find((n) => String(n.className || '').indexOf('dmp-head') >= 0)
+  const drag = (target, dx, dy) => {
+    document.dispatch('pointerdown', { target: target, clientX: 100, clientY: 100, nodeType: 1 })
+    document.dispatch('pointermove', { target: target, clientX: 100 + dx, clientY: 100 + dy, nodeType: 1 })
+    document.dispatch('pointerup', { target: target, clientX: 100 + dx, clientY: 100 + dy, nodeType: 1 })
+  }
+  if (cardEl && headEl) {
+    drag(headEl, 0, 40)
+    check('23 只拖 40px 不关（回弹）', String(p.style.display || '') === 'flex', String(p.style.display))
+    check('23 回弹后清掉了内联 transform', String(cardEl.style.transform || '') === '', String(cardEl.style.transform))
+    drag(headEl, 0, 100)
+    check('23 向下拖过 72px 就关闭抽屉', String(p.style.display || '') === 'none', String(p.style.display))
+    // 标题条与页签条都算把手：用户反馈「连接的弹窗也要能直接往下滑」
+    for (let i = 0; i < 4; i++) {
+      el.dispatch('click')
+      await tick()
+      if (String(p.style.display || '') === 'flex') break
+    }
+    const tabsEl = all().find((n) => String(n.className || '').indexOf('dmp-tabs') >= 0)
+    check('23 面板里有页签条（前置条件）', Boolean(tabsEl))
+    if (tabsEl) {
+      drag(tabsEl, 0, 40)
+      check('23 从页签条拖 40px 不关（回弹）', String(p.style.display || '') === 'flex', String(p.style.display))
+      drag(tabsEl, 0, 100)
+      check('23 从页签条向下拖过 72px 也关闭', String(p.style.display || '') === 'none', String(p.style.display))
+    }
+  } else {
+    check('23 能找到抽屉卡片与标题条', false, '结构变了')
+  }
+
+  // 5) 宿主左侧导航（role=dialog + aria-modal）向左拖 100px → 点它的收起键
+  let leftClicks = 0
+  const fakeLeft = mkEl('div')
+  fakeLeft.setAttribute('role', 'dialog')
+  fakeLeft.setAttribute('aria-modal', 'true')
+  document.body.appendChild(fakeLeft)
+  const fakeToggle = mkEl('button')
+  fakeToggle.setAttribute('data-sidebar-toggle', '')
+  fakeToggle.click = () => {
+    leftClicks += 1
+  }
+  fakeLeft.appendChild(fakeToggle)
+  const innerL = mkEl('div')
+  fakeLeft.appendChild(innerL)
+  const dragL = (dx) => {
+    document.dispatch('pointerdown', { target: innerL, clientX: 300, clientY: 200, nodeType: 1 })
+    document.dispatch('pointermove', { target: innerL, clientX: 300 + dx, clientY: 200, nodeType: 1 })
+    document.dispatch('pointerup', { target: innerL, clientX: 300 + dx, clientY: 200, nodeType: 1 })
+  }
+  dragL(-100)
+  check('23 左侧抽屉向左拖 100px 就收起', leftClicks >= 1, `点了 ${leftClicks} 次收起键`)
+  const beforeL = leftClicks
+  dragL(100)
+  check('23 左侧抽屉往右拖不收（方向反了）', leftClicks === beforeL, `还是 ${leftClicks} 次`)
+  fakeLeft.remove()
+
+  // 6) 宿主右侧面板向右拖 100px → 点它的收起键
+  let rightClicks = 0
+  const fakeRight = mkEl('div')
+  fakeRight.setAttribute('data-sidebar-right-panel', 'push')
+  fakeRight.setAttribute('data-sidebar-right-open', '')
+  document.body.appendChild(fakeRight)
+  const fakeRightToggle = mkEl('button')
+  fakeRightToggle.setAttribute('data-sidebar-right-toggle', '')
+  fakeRightToggle.click = () => {
+    rightClicks += 1
+  }
+  fakeRight.appendChild(fakeRightToggle)
+  const innerR = mkEl('div')
+  fakeRight.appendChild(innerR)
+  const dragR = (dx) => {
+    document.dispatch('pointerdown', { target: innerR, clientX: 100, clientY: 300, nodeType: 1 })
+    document.dispatch('pointermove', { target: innerR, clientX: 100 + dx, clientY: 300, nodeType: 1 })
+    document.dispatch('pointerup', { target: innerR, clientX: 100 + dx, clientY: 300, nodeType: 1 })
+  }
+  dragR(100)
+  check('23 右侧抽屉向右拖 100px 就收起', rightClicks >= 1, `点了 ${rightClicks} 次收起键`)
+  const beforeR = rightClicks
+  dragR(-100)
+  check('23 右侧抽屉往左拖不收', rightClicks === beforeR, `还是 ${rightClicks} 次`)
+
+  // 7) 真机走的是 touch 事件：宿主抽屉里有 touchmove + preventDefault，
+  //    浏览器会把 pointermove 降级成 pointercancel，所以触摸必须单独一条路。
+  const touchDrag = (clientX0, clientY0, dx, dy) => {
+    document.dispatch('touchstart', {
+      target: innerR,
+      touches: [{ clientX: clientX0, clientY: clientY0 }],
+      changedTouches: [{ clientX: clientX0, clientY: clientY0 }],
+      nodeType: 1,
+    })
+    document.dispatch('touchmove', {
+      target: innerR,
+      cancelable: true,
+      touches: [{ clientX: clientX0 + dx, clientY: clientY0 + dy }],
+      changedTouches: [{ clientX: clientX0 + dx, clientY: clientY0 + dy }],
+      nodeType: 1,
+    })
+    document.dispatch('touchend', {
+      target: innerR,
+      touches: [],
+      changedTouches: [{ clientX: clientX0 + dx, clientY: clientY0 + dy }],
+      nodeType: 1,
+    })
+  }
+  const beforeRT = rightClicks
+  touchDrag(100, 300, 100, 0)
+  check('23 触摸屏：右侧抽屉向右拖 100px 也收起', rightClicks > beforeRT, `${beforeRT} → ${rightClicks}`)
+  const beforeRT2 = rightClicks
+  touchDrag(100, 300, 40, 0)
+  check('23 触摸屏：只拖 40px 不收（回弹）', rightClicks === beforeRT2, `还是 ${rightClicks} 次`)
+
+  // 触摸拖动要能压掉宿主的滚动/回弹；轴没定之前不能拦，否则正常滚动也被吃
+  let cancelled = 0
+  document.dispatch('touchstart', {
+    target: innerR,
+    touches: [{ clientX: 100, clientY: 300 }],
+    changedTouches: [{ clientX: 100, clientY: 300 }],
+    nodeType: 1,
+  })
+  document.dispatch('touchmove', {
+    target: innerR,
+    cancelable: true,
+    preventDefault: () => {
+      cancelled += 1
+    },
+    touches: [{ clientX: 130, clientY: 300 }],
+    changedTouches: [{ clientX: 130, clientY: 300 }],
+    nodeType: 1,
+  })
+  check('23 触摸横滑时拦默认行为（不然被宿主滚动吃掉）', cancelled === 1, `拦了 ${cancelled} 次`)
+  document.dispatch('touchend', { target: innerR, touches: [], changedTouches: [{ clientX: 130, clientY: 300 }] })
+  fakeRight.remove()
+}
+
 // ---------- 22 推送断了要自己接回来（v1.8.54 / v1.8.55） ----------
 // 旧版 onerror 里 close() 完就永久放弃：断过一次之后只能靠 6 秒轮询，
 // 而轮询在 document.hidden 时整段跳过 → 「窗口最小化 + 推送断过」= 一声不响。
@@ -1639,6 +1889,110 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
   runTimers('timeout')
   await tick()
   check('重连真的又开了一条推送连接', FakeEventSource.all.length > before, `${before} → ${FakeEventSource.all.length}`)
+}
+
+// ---------- 24 长期凭据落地（v1.8.57） ----------
+// v1.7 删掉 React 前端时，把「#_k= 存进 localStorage 再从地址栏抹掉」这段一起删了。
+// 后果是手机永远不记住钥匙，cookie 一丢就退回未登录、只能重扫二维码。
+{
+  check('24 页面带着 #_k= 打开时，钥匙被存进 localStorage', storage.get('dsh-my-phone.pass') === PASS_KEY_IN_TEST, storage.get('dsh-my-phone.pass') || '(空)')
+  check('24 地址栏里的 #_k= 已被抹掉（不会留在历史/截图里）', !historyStack[historyStack.length - 1].url.includes('_k='), historyStack[historyStack.length - 1].url || '(仍是空的)')
+}
+
+// ---------- 25 全关状态：中间热区左右划开抽屉（v1.8.58） ----------
+// 规则：三个抽屉全关时，屏幕中间 70% 起手，左划开左栏、右划开右面板；
+// 任何一个抽屉开着时热区失效（只能在抽屉上滑或按返回键）。
+// 不做跟手 —— 只判手势、过 60px 就动画展开。
+{
+  // 先把面板关掉、把可能的宿主抽屉清空
+  const panelEl25 = document.getElementById('dmp-panel')
+  if (panelEl25) panelEl25.style.display = 'none'
+  let leftClicks25 = 0
+  let rightClicks25 = 0
+  const host25 = mkEl('div')
+  host25.setAttribute('data-shortcut-modal', 'sidebar')
+  document.body.appendChild(host25)
+  const lt25 = mkEl('button')
+  lt25.setAttribute('data-sidebar-toggle', '')
+  lt25.click = () => {
+    leftClicks25 += 1
+  }
+  host25.appendChild(lt25)
+  const rt25 = mkEl('button')
+  rt25.setAttribute('data-sidebar-right-panel', 'push')
+  rt25.setAttribute('data-sidebar-right-toggle', '')
+  rt25.click = () => {
+    rightClicks25 += 1
+  }
+  document.body.appendChild(rt25)
+
+  const hotDrag = (x, dx, dy = 0) => {
+    document.dispatch('pointerdown', { target: body25, clientX: x, clientY: 400, nodeType: 1 })
+    document.dispatch('pointermove', { target: body25, clientX: x + dx, clientY: 400 + dy, nodeType: 1 })
+    document.dispatch('pointerup', { target: body25, clientX: x + dx, clientY: 400 + dy, nodeType: 1 })
+  }
+  const body25 = mkEl('div')
+  document.body.appendChild(body25)
+
+  hotDrag(700, -100)
+  check('25 中间左划 100px 拉出左侧栏', leftClicks25 === 1, `点了 ${leftClicks25} 次`)
+  hotDrag(700, 100)
+  check('25 中间右划 100px 拉出右侧面板', rightClicks25 === 1, `点了 ${rightClicks25} 次`)
+  const before25 = leftClicks25
+  hotDrag(700, -40)
+  check('25 只划 40px 不动（不到 60px 阈值）', leftClicks25 === before25, `还是 ${leftClicks25} 次`)
+  const before25b = leftClicks25
+  hotDrag(700, -100, 100)
+  check('25 竖向为主的手势不接管（让位给滚动）', leftClicks25 === before25b, `还是 ${leftClicks25} 次`)
+  const before25c = leftClicks25
+  // 屏幕边缘 20px 起手不算（避开系统返回手势）
+  hotDrag(20, -100)
+  check('25 贴左边缘起手不算（避开系统手势）', leftClicks25 === before25c, `还是 ${leftClicks25} 次`)
+  hotDrag(1420, 100)
+  check('25 贴右边缘起手不算', rightClicks25 === 1, `还是 ${rightClicks25} 次`)
+
+  // 抽屉开着时热区失效
+  const rightOpen25 = mkEl('div')
+  rightOpen25.setAttribute('data-sidebar-right-panel', 'push')
+  rightOpen25.setAttribute('data-sidebar-right-open', '')
+  document.body.appendChild(rightOpen25)
+  const before25d = leftClicks25
+  hotDrag(700, -100)
+  check('25 有抽屉开着时中间划不动', leftClicks25 === before25d, `还是 ${leftClicks25} 次`)
+  rightOpen25.remove()
+  host25.remove()
+  rt25.remove()
+  body25.remove()
+}
+
+// ---------- 26 横屏的左栏（不当作抽屉）往左划能收（v1.8.58） ----------
+// 横屏 844>768 时宿主不把左栏当抽屉，它是普通网格列：展开 = 280px、收起 = 56px。
+// 它没有 role=dialog，所以要靠「类名结尾是 sidebarCol + 当前宽度 > 120」认出来。
+{
+  let leftClicks26 = 0
+  const col26 = mkEl('div')
+  col26.className = 'mP3x-q_sidebarCol'
+  col26.getBoundingClientRect = () => ({ left: 0, top: 0, right: 280, bottom: 800, width: 280, height: 800 })
+  document.body.appendChild(col26)
+  const lt26 = mkEl('button')
+  lt26.setAttribute('data-sidebar-toggle', '')
+  lt26.click = () => {
+    leftClicks26 += 1
+  }
+  col26.appendChild(lt26)
+  const inner26 = mkEl('div')
+  col26.appendChild(inner26)
+  const drag26 = (dx) => {
+    document.dispatch('pointerdown', { target: inner26, clientX: 260, clientY: 300, nodeType: 1 })
+    document.dispatch('pointermove', { target: inner26, clientX: 260 + dx, clientY: 300, nodeType: 1 })
+    document.dispatch('pointerup', { target: inner26, clientX: 260 + dx, clientY: 300, nodeType: 1 })
+  }
+  drag26(-100)
+  check('26 横屏左栏向左划 100px 收起', leftClicks26 === 1, `点了 ${leftClicks26} 次`)
+  const before26 = leftClicks26
+  drag26(100)
+  check('26 横屏左栏往右划不收', leftClicks26 === before26, `还是 ${leftClicks26} 次`)
+  col26.remove()
 }
 
 console.log(`\n${pass}/${total} 通过`)

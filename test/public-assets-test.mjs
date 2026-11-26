@@ -57,6 +57,39 @@ check('公网口仍然拒绝面板接口', panel.status === 404, `HTTP ${panel.s
 const icon = await get(18311, '/__myphone/icon-fab.png')
 check('公网口仍然放行图标', icon.status === 200, `HTTP ${icon.status}`)
 
+// v1.8.56：PWA —— 「添加到主屏幕」是在无会话的情况下拉 manifest 和图标的，
+// 所以这几条必须不经登录就 200，而且 manifest 要指向插件自己的图标。
+const man = await get(18311, '/__myphone/manifest.webmanifest')
+check('公网口能拿到 manifest', man.status === 200, `HTTP ${man.status}`)
+check(
+  'manifest 是 json 类型',
+  /application\/manifest\+json/.test(String(man.headers['content-type'])),
+  String(man.headers['content-type']),
+)
+let manJson = null
+try {
+  manJson = JSON.parse(man.body)
+} catch {
+  manJson = null
+}
+check('manifest 能被解析成 JSON', Boolean(manJson))
+check(
+  'manifest 指向插件自己的图标',
+  Boolean(manJson) && manJson.icons.every((i) => String(i.src).startsWith('/__myphone/')),
+  manJson ? manJson.icons.map((i) => i.src).join(' ') : '',
+)
+check(
+  'manifest 的 scope/start_url 是站点根（不能缩到 /__myphone/）',
+  Boolean(manJson) && manJson.scope === '/' && manJson.start_url === '/',
+  manJson ? `${manJson.scope} ${manJson.start_url}` : '',
+)
+const i192 = await get(18311, '/__myphone/icon-192.png')
+check('公网口能拿到 192 图标', i192.status === 200 && /image\/png/.test(String(i192.headers['content-type'])), `HTTP ${i192.status}`)
+const i512 = await get(18311, '/__myphone/icon-512.png')
+check('公网口能拿到 512 图标', i512.status === 200, `HTTP ${i512.status}`)
+const imask = await get(18311, '/__myphone/icon-maskable-512.png')
+check('公网口能拿到 maskable 图标', imask.status === 200, `HTTP ${imask.status}`)
+
 await gate.close?.()
 state.stop?.()
 console.log(`\n${ok}/${ok + fail} 通过`)

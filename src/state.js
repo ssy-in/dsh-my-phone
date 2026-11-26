@@ -47,6 +47,40 @@ const DEFAULTS = {
 }
 
 /**
+ * 把 User-Agent 归纳成「同一台手机上的同一个浏览器」。
+ *
+ * 为什么需要：系统升级（Android 16 → 17）、浏览器自动更新（MiuiBrowser/2 →
+ * MiuiBrowser/20.3）、微信内核换代（XWEB/1500 → XWEB/1560）都会改 UA 里的版本号。
+ * 只用整条 UA 认设备，同一台手机就会被认成好几台 —— 实测一台小米手机滚成 5 条，
+ * 用户看到的就是「同一个浏览器登录变成好几个人」。
+ *
+ * 返回空串表示归纳不出来（不是浏览器 UA，如测试里的 'UA-A'）：调用方退回严格按整条 UA 比。
+ */
+export function uaFamily(userAgent) {
+  const u = String(userAgent || '')
+  if (!u) return ''
+  // 机型：Android UA 里必带 "<机型> Build/..."，这是同一台手机的硬标识
+  const model = (u.match(/\b([0-9A-Za-z]{4,12})\s+Build\//) || [])[1] || ''
+  if (!model) return ''
+  const app = /MQQBrowser/i.test(u)
+    ? 'qq'
+    : /MiuiBrowser/i.test(u)
+      ? 'miui'
+      : /MMWE|MicroMessenger|XWEB/i.test(u)
+        ? 'wechat'
+        : /EdgA|Edg\//i.test(u)
+          ? 'edge'
+          : /CriOS/i.test(u)
+            ? 'chrome-ios'
+            : /Chrome/i.test(u)
+              ? 'chrome'
+              : /Mobile Safari/i.test(u)
+                ? 'safari'
+                : 'other'
+  return `${model}|${app}`
+}
+
+/**
  * Durable plugin state.
  *
  * Everything lives in one JSON file under the DSH home. The file contains a
@@ -236,6 +270,8 @@ export class MyPhoneState {
       // 备注由人自己填，用来区分同为「Android 设备」的几台手机
       note: '',
       userAgent: String(userAgent || '').slice(0, 180),
+      // 归纳后的「同一台手机 + 同一个浏览器」（系统升级/浏览器更新不会让它变）
+      uaFamily: uaFamily(userAgent),
       createdAt: Date.now(),
       lastSeen: null,
       trustedAt: null,
@@ -243,6 +279,29 @@ export class MyPhoneState {
     }
     this.data.devices = [...this.data.devices, device]
     this.save()
+    return device
+  }
+
+  /**
+   * 按设备 id 找设备；找不到时再看它是不是被合并掉的旧 id。
+   *
+   * 为什么需要：合并重复设备（以及 v1.8.57 起的「按机型+浏览器」合并）会把旧记录删掉，
+   * 而手机上的 cookie 里签的还是旧 id —— 删了就等于把正在用的那台手机踢下线。
+   * 合并时把旧 id 记进 `akaIds`，这里一并认回来。
+   */
+  resolveDevice(id) {
+    const want = String(id || '')
+    if (!want) return null
+    const direct = this.data.devices.find((d) => d.id === want)
+    if (direct) return direct
+    return this.data.devices.find((d) => Array.isArray(d.akaIds) && d.akaIds.includes(want)) || null
+  }
+
+  /** 把被合并掉的旧 id 记到存活那条上（有上限，免得越滚越长）。 */
+  rememberAka(device, oldIds) {
+    if (!device || !oldIds || !oldIds.length) return device
+    const list = [...new Set([...(device.akaIds || []), ...oldIds.filter(Boolean)])].slice(-8)
+    device.akaIds = list
     return device
   }
 
@@ -256,7 +315,11 @@ export class MyPhoneState {
   upsertDevice(label, userAgent) {
     const ua = String(userAgent || '').slice(0, 180)
     if (ua) {
-      const same = this.data.devices.filter((d) => d.userAgent === ua)
+      // v1.8.57：先按「机型 + 浏览器」归纳找，再按整条 UA 兜底。
+      // 只用整条 UA 的话，系统升级 / 浏览器自动更新 / 微信内核换代都会让同一台手机
+      // 变成一条新设备 —— 用户看到的就是「同一浏览器登录变成好几个人」。
+      const fam = uaFamily(ua)
+      const same = this.data.devices.filter((d) => (fam ? uaFamily(d.userAgent) === fam : d.userAgent === ua))
       if (same.length) {
         // 老版本每扫一次就 addDevice，历史里可能已经堆了好几条同 UA 的。
         // 这里顺手合掉：优先留「有备注、有信任、最近活跃」的那条，其余删掉并把信息接过来。
@@ -272,8 +335,13 @@ export class MyPhoneState {
             pick.passKeyAt = Math.max(pick.passKeyAt || 0, d.passKeyAt || 0) || pick.passKeyAt
           }
         }
-        this.data.devices = this.data.devices.filter((d) => d.userAgent !== ua || d.id === pick.id)
+        this.rememberAka(pick, same.filter((d) => d.id !== pick.id).map((d) => d.id))
+        this.data.devices = this.data.devices.filter((d) =>
+          fam ? uaFamily(d.userAgent) !== fam || d.id === pick.id : d.userAgent !== ua || d.id === pick.id,
+        )
         pick.label = String(label || pick.label).slice(0, 48)
+        pick.userAgent = ua
+        pick.uaFamily = fam
         pick.lastSeen = Date.now()
         this.save()
         return pick
@@ -288,8 +356,11 @@ export class MyPhoneState {
    */
   dedupeDevices() {
     const keep = new Map()
+    // v1.8.57：按归纳后的「机型 + 浏览器」去重（系统升级/浏览器更新不再长出新设备）。
+    // 归纳不出来（旧数据里 uaFamily 为空且不是真 UA）就退回整条 UA 比。
+    const keyOf = (d) => uaFamily(d.userAgent) || d.userAgent || `id:${d.id}`
     for (const d of this.data.devices) {
-      const key = d.userAgent || `id:${d.id}`
+      const key = keyOf(d)
       const prev = keep.get(key)
       if (!prev) {
         keep.set(key, d)
@@ -300,6 +371,8 @@ export class MyPhoneState {
       const lose = newer ? prev : d
       if (!win.note && lose.note) win.note = lose.note
       if (!win.trustedAt && lose.trustedAt) win.trustedAt = lose.trustedAt
+      // 被删那条的旧 id 要记住：手机 cookie 里签的还是它，认不回来就等于把人踢下线
+      this.rememberAka(win, [lose.id, ...(lose.akaIds || [])])
       if (Array.isArray(lose.passKeys) && lose.passKeys.length) {
         win.passKeys = [...new Set([...(win.passKeys || []), ...lose.passKeys])].slice(-6)
         win.passKeyAt = Math.max(win.passKeyAt || 0, lose.passKeyAt || 0) || win.passKeyAt
@@ -335,7 +408,7 @@ export class MyPhoneState {
    * 浏览器的 localStorage 一直没人清理，它会一直有效。加个闲置过期能把它自然收掉。
    */
   passKeyFresh(id, ttlMs = 30 * 24 * 60 * 60 * 1000) {
-    const d = this.data.devices.find((x) => x.id === id)
+    const d = this.resolveDevice(id)
     if (!d) return false
     const at = d.passKeyAt || d.createdAt || 0
     return Date.now() - at <= ttlMs
@@ -343,7 +416,7 @@ export class MyPhoneState {
 
   /** 用钥匙登录成功 → 记一次「还活着」，把过期计时往后推。 */
   touchPassKey(id) {
-    const d = this.data.devices.find((x) => x.id === id)
+    const d = this.resolveDevice(id)
     if (!d) return null
     d.passKeyAt = Date.now()
     this.save()
@@ -352,7 +425,7 @@ export class MyPhoneState {
 
   /** 钥匙作废（闲置过期、设备被清）：清掉所有钥匙，但设备记录本身留着。 */
   clearPassKeys(id) {
-    const d = this.data.devices.find((x) => x.id === id)
+    const d = this.resolveDevice(id)
     if (!d) return null
     d.passKeys = []
     this.save()
@@ -428,7 +501,7 @@ export class MyPhoneState {
    * 现在内存里实时更新，落盘按设备节流到 60 秒一次。
    */
   touchDevice(id) {
-    const device = this.data.devices.find((d) => d.id === id)
+    const device = this.resolveDevice(id)
     if (!device) return null
     const now = Date.now()
     device.lastSeen = now

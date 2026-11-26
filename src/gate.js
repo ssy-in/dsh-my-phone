@@ -6,6 +6,8 @@ import path from 'node:path'
 import { Pairing, signDeviceToken, verifyDeviceToken } from './pair.js'
 import { adminPage, errorPage, scanPage, staleHostPage, trustPage } from './pages.js'
 import { diagPage } from './diag.js'
+import { MANIFEST_PATH, MANIFEST_TEXT, MANIFEST_TYPE } from './pwa.js'
+import { uaFamily } from './state.js'
 
 const COOKIE = 'myphone_dev'
 const ADMIN = '/__myphone/'
@@ -20,6 +22,14 @@ const ICON_FAB_FILE = new URL('../icon-tight.png', import.meta.url)
 // 表现就是「手机上没有悬浮球 / 没有 logo」，桌面上却一切正常。
 const WIDGET_FILE = new URL('../src/widget.js', import.meta.url)
 const AUDIO_FILE = new URL('../src/audio.js', import.meta.url)
+// v1.8.56：PWA（装到手机主屏幕）用的 manifest 与图标。手机走公网口，
+// 这几张图 + manifest 必须不经登录校验就能拿到，否则「添加到主屏幕」会失败。
+// 文案与图标的定义只有一份（src/pwa.js），panel.js 的回环路由读同一份，免得两边写岔。
+const PWA_ICON_FILES = {
+  '/__myphone/icon-192.png': new URL('../icon-192.png', import.meta.url),
+  '/__myphone/icon-512.png': new URL('../icon-512.png', import.meta.url),
+  '/__myphone/icon-maskable-512.png': new URL('../icon-maskable-512.png', import.meta.url),
+}
 
 /** 取异常信息的第一行：给错误页显示，不把堆栈糊到用户脸上。 */
 function firstLine(err) {
@@ -710,7 +720,9 @@ export function createGate({
     if (!token) return null
     const id = verifyDeviceToken(state.secret, token)
     if (!id) return null
-    const device = state.devices.find((d) => d.id === id) ?? null
+    // v1.8.57：resolveDevice 会把「已被合并掉的旧 id」也认回来 ——
+    // 合并重复设备时删掉的那条，手机上还揣着它的 cookie
+    const device = state.resolveDevice ? state.resolveDevice(id) : (state.devices.find((d) => d.id === id) ?? null)
     if (!device) return null
     // 签名对、设备在，但没点过「信任」→ 依然不放行
     if (!device.trustedAt) return null
@@ -889,7 +901,14 @@ export function createGate({
       // 同一台手机（同 UA）而且之前已经点过「信任这台电脑」：直接自动接上。
       // 凭据是按域名隔离的（免费隧道每次重启就换域名 → cookie 全丢），所以每次都要
       // 重新扫一次码躲不掉；但「再点一次信任」是多余的 —— 它本来就是同一台设备。
-      const knownTrusted = (state.devices || []).find((d) => d.userAgent === ua && d.trustedAt)
+      // 同一台手机而且之前已经点过「信任这台电脑」：直接自动接上。
+      // v1.8.57：按「机型 + 浏览器」认（uaFamily），不再要求整条 UA 逐字相同 ——
+      // 系统升级 / 浏览器自动更新 / 微信内核换代都会改 UA 里的版本号，
+      // 老写法会让早就信任过的手机又弹一次「信任这台电脑」。
+      const fam = uaFamily(ua)
+      const knownTrusted = (state.devices || []).find((d) =>
+        fam ? uaFamily(d.userAgent) === fam && d.trustedAt : d.userAgent === ua && d.trustedAt,
+      )
       if (knownTrusted) {
         const shown = knownTrusted.note ? `${knownTrusted.note}（${knownTrusted.label}）` : knownTrusted.label
         logPair(`恢复连接 ${shown} (${knownTrusted.id}) from=${from}`)
@@ -1445,6 +1464,34 @@ export function createGate({
           res.end(bytes)
         } catch {
           send(res, 404, errorPage('404', '脚本文件缺失'))
+        }
+        return
+      }
+      // v1.8.56：PWA 资源（manifest + 主屏幕图标）。必须在管理口 404 之前放行，
+      // 且不能要求登录：浏览器的「添加到主屏幕」是在没有会话的情况下拉图的。
+      if (url.pathname === MANIFEST_PATH) {
+        const buf = Buffer.from(MANIFEST_TEXT, 'utf8')
+        res.writeHead(200, {
+          'content-type': MANIFEST_TYPE,
+          'content-length': buf.length,
+          'cache-control': 'no-cache',
+          'x-frame-options': 'DENY',
+          'x-content-type-options': 'nosniff',
+        })
+        res.end(buf)
+        return
+      }
+      if (PWA_ICON_FILES[url.pathname]) {
+        try {
+          const bytes = fs.readFileSync(PWA_ICON_FILES[url.pathname])
+          res.writeHead(200, {
+            'content-type': 'image/png',
+            'content-length': bytes.length,
+            'cache-control': 'public, max-age=86400',
+          })
+          res.end(bytes)
+        } catch {
+          send(res, 404, errorPage('404', '图标文件缺失'))
         }
         return
       }

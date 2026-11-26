@@ -6,19 +6,22 @@
 
 ```bash
 node test/widget-test.mjs      # 悬浮球 / 弹窗 / 气泡的结构与文案（25 项）
-node test/widget-dom-test.mjs      123 项（球挂载、气泡定位与分级、消息卡、三级配色、删设备两次确认、同文案重复仍弹、手机端横屏/竖屏按钮那一排、推送断线自动重连）
+node test/widget-dom-test.mjs      155 项（球挂载、气泡定位与分级、消息卡、三级配色、删设备两次确认、同文案重复仍弹、手机端横屏/竖屏按钮那一排、返回键两击确认与三种抽屉的跟手滑动（含触摸事件路径；标题条/页签条都能当把手）、推送断线自动重连、配对后 #_k= 落进 localStorage 并清掉地址栏、中段热区左划开左栏/右划开右面板（阈值、换轴、边缘不算、抽屉开着时失效）、横屏左栏向左划收成窄条）
 node test/panel-test.js        # 面板 HTTP 接口 + 快照字段（29 项）
 node test/audio-test.mjs       # 假 AudioContext 跑 audio.js：P0 五声 / P1 三声 / P2 一声、音量映射 ×0.025（16 项）
 node test/feed-test.mjs        # 消息中心分流、分级和会话名截断（47 项）
 node test/notification-events-test.mjs # 完成、停止、重试节流和持续外网故障
-node test/state-test.js        # state.json 读写、迁移、设备 upsert、静默设置、一键清空设备（11 项）
+node test/state-test.js        # state.json 读写、迁移、设备 upsert、静默设置、一键清空设备、按「机型+浏览器」认设备、合并后旧 id 仍可解析（14 项）
 node test/approval-test.mjs    # 授权提醒：会话名、【】文案、合并、ack、6 字截断（20 项）
 node test/passkey-test.mjs     # 长期凭据（第二把钥匙）：签发/校验/作废（22 项）
 node test/entry-test.mjs       # 扫码地址规则：外网开→https，关→IP，未就绪→pending（8 项）
 node test/alert-test.mjs       # 提醒分级：P0/P1/P2、合并窗口、静默（10 项）
 node test/modes-test.js        # 电脑/手机两种形态的判定与只读边界（13 项）
 node test/icon-public-test.mjs # 公网口静态图标白名单（6 项）
-node test/public-assets-test.mjs # 公网口可以拿到的静态资源清单（5 项）
+node test/public-assets-test.mjs # 公网口可以拿到的静态资源清单 + PWA manifest/图标（13 项）
+node test/mobile-pwa-test.mjs  # 手机端补丁层与 PWA 注入行：三行注入、不重复推、CSS 锁在窄屏、图标尺寸与 manifest 一致（28 项）
+node test/mobile-css-live-test.mjs # 真机尺寸验证（要本机有 Edge/Chrome）：窄屏输入框顶到 16px、桌面端一点都不生效（6 项，没浏览器时自动跳过）
+node test/inject-index-test.mjs # 把注入行拼进真实宿主 index.html：我们的 manifest/CSS 排在宿主那条前面、body 挂脚本、不破坏入口 script（10 项，要本机有 DSH 的 app.asar）
 node test/stale-host-test.js   # 旧隧道域名拦截（5 项）
 node test/sse-real.mjs         # 真 http.Server 上的 SSE 推送（4 项）
 node test/event-fields-test.mjs  # 事件字段名守卫：tool/call 的工具名、tool/result 的调用 id（读错就是静默失效）
