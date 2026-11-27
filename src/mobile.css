@@ -36,6 +36,12 @@
   body {
     height: 100%;
     overscroll-behavior-y: contain;
+    /* v1.8.64：QQ 浏览器 / 夸克把「左边缘往右划」当成「历史后退」，
+       滑一下就退回上一页（用户报的正是这个）。overscroll-behavior-x:none
+       是 Chromium 官方用来关掉横向历史滑动的开关（下拉刷新同理用 -y）。
+       拦得住浏览器自己的手势；安卓系统的手势导航（左边缘=返回）在系统层，
+       网页碰不到，那种只能靠已有的「返回键两击确认」兜底。 */
+    overscroll-behavior-x: none;
   }
 
   /* 2. 触控：双击缩放 + 300ms 延迟 + 蓝色高亮，在聊天流里都是误触 */

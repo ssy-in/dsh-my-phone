@@ -707,9 +707,16 @@ var bubbleBusyTimer = 0
       } else if (side.right) {
         kind = 'right'
       } else {
-        if (atEdge) return
-        kind = 'hot'
-        // 全关时才查横滑容器：这时「横向占优」还没确定，交给 step() 定轴后再查更省
+        // v1.8.64：边缘起手也要接管 —— 原来这里是 `if (atEdge) return`，等于把整条边缘
+        // 留给浏览器自己的「历史后退」手势，QQ 浏览器 / 夸克一左滑就退回上一页（用户报的正是这个）。
+        // 但边缘**不负责开抽屉**（用户明确要留 40px 给系统手势，留着）。
+        // 所以单独给一个 kind='guard'：只吞手势、不点开关。
+        if (atEdge) {
+          kind = 'guard'
+        } else {
+          kind = 'hot'
+          // 全关时才查横滑容器：这时「横向占优」还没确定，交给 step() 定轴后再查更省
+        }
       }
       drag = { kind: kind, el: null, x0: x, y0: y, axis: '', dx: 0, dy: 0 }
     }
@@ -802,6 +809,8 @@ var bubbleBusyTimer = 0
         if (toRight) clickToggle('right')
         return
       }
+      // v1.8.64：贴边起手只吞手势、不开抽屉（那 40px 是留给系统手势的）
+      if (d.kind === 'guard') return
       // 全关：右划开左栏、左划开右面板
       clickToggle(toRight ? 'left' : 'right')
     }
