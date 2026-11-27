@@ -1324,13 +1324,25 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
   origDe.webkitRequestFullscreen = keepFull.deW
   window.matchMedia = (q) => ({ matches: String(q).indexOf('orientation: landscape') >= 0 })
   window.visualViewport = { width: 844, height: 390 }
-  const toastBefore = (flat(document.body).filter((n) => String(n.className || '').indexOf('dmp-toast') >= 0) || []).length
+  const toastBefore = (flat(document.documentElement).filter((n) => String(n.className || '').indexOf('dmp-toast') >= 0) || []).length
   if (land) land.dispatch('click')
   runTimers('timeout')
   runTimers('timeout')
   await tick()
-  const toastShown = (flat(document.body).filter((n) => String(n.className || '').indexOf('dmp-toast') >= 0) || []).some((n) => String(n.textContent || '').indexOf('横') >= 0 && String(n.style.display || '') === 'block')
+  const toastShown = (flat(document.documentElement).filter((n) => String(n.className || '').indexOf('dmp-toast') >= 0) || []).some((n) => String(n.textContent || '').indexOf('横') >= 0 && String(n.style.display || '') === 'block')
   check('已经横过来了就不再弹「开自动旋转」的提示', !toastShown, `toast=${toastShown} / 之前 ${toastBefore}`)
+  // 反过来：内核真不让锁方向（还是竖的）就得提示，不能静默
+  window.matchMedia = () => ({ matches: false })
+  window.visualViewport = { width: 390, height: 844 }
+  window.screen = { orientation: { type: 'portrait-primary', angle: 0 } }
+  if (land) land.dispatch('click')
+  runTimers('timeout')
+  runTimers('timeout')
+  await tick()
+  const stillToast = (flat(document.documentElement).filter((n) => String(n.className || '').indexOf('dmp-toast') >= 0) || []).some((n) => String(n.textContent || '').indexOf('自动旋转') >= 0 && String(n.style.display || '') === 'block')
+  check('还是竖着的时候要弹「开自动旋转」提示（不静默失败）', stillToast, String(stillToast))
+  window.matchMedia = undefined
+  window.visualViewport = undefined
   window.matchMedia = undefined
   window.visualViewport = undefined
   origDe.requestFullscreen = keepFull.de
