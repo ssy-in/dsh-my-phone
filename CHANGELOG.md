@@ -4,7 +4,7 @@
   - 起点决定管哪一侧：从左侧栏里起手就往左划收它、从右侧面板里起手就往右划收它、从页面内容起手则是右划拉出左栏 / 左划拉出右面板。
   - 横屏（宽 > 768）时宿主不把左栏当抽屉，它是一片常驻网格列，现在也能靠「类名结尾 sidebarCol + 当前宽度 > 120」认出并收成 56px 窄条。
 - 清掉跟手时代留下的一批冗余代码：`rectW`、`anyOpen`、`openSide`、`openSideTarget`、`waitClear`、`hostClosed`、`finish`、`raf` 全部删除，收起动画与清内联的一整套轮询不复存在；`tdz-scan` 覆盖函数从 152 降到 143。
-- 微信 XWEB 不能全屏：`requestFullscreen` 被拒时依次回落 `document.body` + `webkitRequestFullscreen`，两种都不行就弹提示「这个浏览器不给全屏，请把手机横过来，或用浏览器菜单里的全屏」，不再静默失败。
+- 「横屏全屏」按钮：方向锁挪到点击的手势里同步调用（标准 `screen.orientation.lock`，再回落 `screen.lockOrientation` / webkit / moz 老接口）——之前是等 `requestFullscreen` 的 promise 兑现后才锁，微信 XWEB 这类内核已经把「用户激活」判失效、直接拒掉，于是「全屏进去了但画面还是竖的」。全屏本身被拒时依次回落 `document.body` + `webkitRequestFullscreen`；内核真不给锁方向时不再静默，1.1 秒后检查仍是竖屏就弹提示「打开手机的自动旋转，把手机转过来就行」。
 
 ## v1.8.58（续，同上版未发）
 
