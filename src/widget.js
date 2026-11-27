@@ -282,8 +282,10 @@ var bubbleBusyTimer = 0
     }
   }
 
-  function showToast(text) {
+  function showToast(text, ms) {
     if (!text) return
+    var hold = Number(ms || 2400)
+    if (!hold || hold < 600) hold = 2400
     try {
       if (!toastEl || !document.contains(toastEl)) {
         toastEl = h('div', { class: 'dmp-toast' })
@@ -306,7 +308,7 @@ var bubbleBusyTimer = 0
         } catch (e) {
           /* 忽略 */
         }
-      }, 2400)
+      }, hold)
     } catch (e) {
       /* toast 弹不出来不影响返回键逻辑 */
     }
@@ -552,67 +554,93 @@ var bubbleBusyTimer = 0
   }
 
   // ---------- v1.8.59：宿主抽屉一律「滑动开关」，不做跟手 ----------
-  // 只有我们自己的底部弹窗（.dmp-card）保留往下拖的跟手，其余全部改成
-  // 「手指走够 60px 松手 → 直接调宿主的开关」，不做中途位移。
-  // 起点决定管哪一侧：从左侧栏里起手就往左划收它、从右侧面板里起手就往右划收它、
-  // 从页面内容起手则是「右划拉出左栏 / 左划拉出右面板」（内容跟着手指走）。
+  // 规则（v1.8.60 统一版）：
+  //   · 起手点在整块屏幕上（留 40px 边给系统手势），不要求落在抽屉身上；
+  //   · 没有任何一扇开着 → 右划开左栏、左划开右面板；
+  //   · 有一扇开着 → 只能把它划回去（左栏只吃左划、右面板只吃右划，反向无效）；
+  //   · 左右同时开着 → 起手在谁的地盘上关谁，空白处（遮罩）先关右面板；
+  //   · 我们自己的连接弹窗开着 → 算「有一扇开着」，此时别的都不许开，整屏手势归它。
+  // 全程不做中途位移（跟手），只看方向够不够 60px，松手直接调宿主的开关。
   function setupSwipeDismiss() {
     if (!document.addEventListener) return
     if (window.__dshMyPhoneSwipe) return
     window.__dshMyPhoneSwipe = true
     var drag = null
 
-    // 起手点在横屏那片常驻侧栏里？（横屏宽 > 768 时宿主不把它当抽屉，没有
-    // role=dialog，只能按「类名结尾 sidebarCol + 当前可见宽度 > 120」认）
+    function clickToggle(kind) {
+      var btn = toggleOf(kind)
+      if (btn) btn.click()
+    }
+    // 横屏那片常驻左栏：宽 > 120 且没滑到屏幕外才算开着（56px 窄条 = 关着）
     function inLeftCol(target) {
       return !!eachUp(target, function (n) {
         return clsSuffix(n, 'sidebarCol') && colVisible(n)
       })
     }
-    function clickToggle(kind) {
-      var btn = toggleOf(kind)
-      if (btn) btn.click()
+    function inLeft(target) {
+      return !!eachUp(target, isLeftDrawer) || inLeftCol(target)
+    }
+    function inRight(target) {
+      return !!eachUp(target, isRightDrawer)
+    }
+    function sheetOpen() {
+      return !!(panel && panel.isOpen && panel.isOpen())
+    }
+    function onGrip(target) {
+      return !!eachUp(target, function (n) {
+        return clsHas(n, 'dmp-head') || clsHas(n, 'dmp-tabs')
+      })
     }
 
     function begin(target, x, y) {
       if (drag || !target) return
-      // 我们自己的弹窗：标题条 / 页签条当把手，只有它跟手
-      if (panel && panel.isOpen && panel.isOpen()) {
-        var grip = eachUp(target, function (n) {
-          return clsHas(n, 'dmp-head') || clsHas(n, 'dmp-tabs')
-        })
-        var card = grip && eachUp(target, function (n) { return clsHas(n, 'dmp-card') })
-        if (card) {
-          drag = { kind: 'sheet', el: card, x0: x, y0: y, axis: '', dx: 0, dy: 0 }
-          return
+      // 我们自己的弹窗：只有标题条 / 页签条是把手，其他位置留给自己滚动
+      if (sheetOpen()) {
+        var card = onGrip(target) && eachUp(target, function (n) { return clsHas(n, 'dmp-card') })
+        drag = {
+          kind: card ? 'sheet' : 'blocked',
+          el: card || null,
+          x0: x,
+          y0: y,
+          axis: '',
+          dx: 0,
+          dy: 0,
         }
+        return
       }
-      // 宿主侧：不在我们弹窗里的手势一律只当滑动开关
       if (!IS_MOBILE && !window.__dshMyPhoneForceMobile) return
-      var inLeft = eachUp(target, isLeftDrawer) && 'left'
-      var inRight = !inLeft && eachUp(target, isRightDrawer) && 'right'
-      var kind = inLeft || inRight || (inLeftCol(target) && 'left')
-      if (!kind) {
-        // 内容区：两侧真抽屉都关着才接管（横屏常驻的左栏不算「开着」）
-        if (findEl(isLeftDrawer) || findEl(isRightDrawer)) return
-        if (inHScroller(target)) return
-        var w = vw()
-        var edge = hotEdge()
-        if (!(x > edge && x < w - edge)) return
+      // 起手点在能横向滚动的容器里（代码块 / 宽表格）不接管
+      if (inHScroller(target)) return
+      // 边缘 40px（或 5% 屏宽）留给系统手势，只有「关」的时候不分边缘
+      var w = vw()
+      var edge = hotEdge()
+      var atEdge = x <= edge || x >= w - edge
+      // 当前开着的栏
+      var leftOpen = leftOpenNow()
+      var rightOpen = !!findEl(isRightDrawer)
+      var kind = null
+      if (leftOpen && rightOpen) {
+        // 两边都开着：谁的地盘关谁，空白（遮罩）处先关右面板（它盖在最上层）
+        kind = inLeft(target) ? 'left' : 'right'
+      } else if (leftOpen) {
+        kind = 'left'
+      } else if (rightOpen) {
+        kind = 'right'
+      } else {
+        if (atEdge) return
         kind = 'hot'
       }
       drag = { kind: kind, el: null, x0: x, y0: y, axis: '', dx: 0, dy: 0 }
     }
 
     function step(ev, x, y) {
-      if (!drag) return
+      if (!drag || drag.kind === 'blocked') return
       var dx = x - drag.x0
       var dy = y - drag.y0
       drag.dx = dx
       drag.dy = dy
       if (!drag.axis) {
         if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return
-        // 跟手的只有底部弹窗（纵向）；其余是横向开关。反轴让位给滚动。
         if (drag.kind === 'sheet') {
           if (Math.abs(dy) < Math.abs(dx)) {
             drag = null
@@ -650,7 +678,7 @@ var bubbleBusyTimer = 0
     function stop() {
       var d = drag
       drag = null
-      if (!d) return
+      if (!d || d.kind === 'blocked') return
       if (d.kind === 'sheet') {
         var el = d.el
         var down = d.axis === 'y' && d.dy > SWIPE_MIN
@@ -672,15 +700,21 @@ var bubbleBusyTimer = 0
         return
       }
       if (d.axis !== 'x') return
+      var toLeft = d.dx <= -OPEN_MIN
+      var toRight = d.dx >= OPEN_MIN
+      if (!toLeft && !toRight) return
       if (d.kind === 'left') {
-        if (d.dx <= -OPEN_MIN) clickToggle('left')
-      } else if (d.kind === 'right') {
-        if (d.dx >= OPEN_MIN) clickToggle('right')
-      } else if (d.dx >= OPEN_MIN) {
-        if (!leftOpenNow()) clickToggle('left')
-      } else if (d.dx <= -OPEN_MIN) {
-        clickToggle('right')
+        // 左栏开着：只吃左划
+        if (toLeft) clickToggle('left')
+        return
       }
+      if (d.kind === 'right') {
+        // 右面板开着：只吃右划
+        if (toRight) clickToggle('right')
+        return
+      }
+      // 全关：右划开左栏、左划开右面板
+      clickToggle(toRight ? 'left' : 'right')
     }
 
     // ---- 鼠标 / 触控笔（触屏走下面那套 touch 事件，避免同一次手势被处理两遍）----
@@ -2717,7 +2751,8 @@ var bubbleBusyTimer = 0
     }
 
     // v1.8.53：手机端横竖屏开关。iOS Safari / 微信 XWEB 不支持方向锁 ——
-    // 锁不住就只进全屏，并在真没转过去时提示用户开自动旋转。
+    // 锁不住就只进全屏。v1.8.60：不再猜「到底横没横过去」（XWEB 的 angle 常年是 0，
+    // 三个口径都不可靠），只看全屏本身成不成，然后统一给一句 3 秒提示。
     function orientBtns() {
       function fullEl() {
         return document.fullscreenElement || document.webkitFullscreenElement || null
@@ -2726,48 +2761,18 @@ var bubbleBusyTimer = 0
         if (typeof screen === 'undefined' || !screen) return null
         return screen.orientation || screen.webkitOrientation || screen.mozOrientation || null
       }
-      // 锁方向。返回 true 只代表「内核受理了」，真实结果要看 promise。
-      // 标准接口被拒是异步的（全屏前调用一律 NotSupportedError），所以调用方
-      // 必须在全屏成功后再补一次 —— 这才是昨天能转过去的那条路径。
-      function lockOri(land, onDone) {
-        var dir = land ? 'landscape' : 'portrait'
-        var done = function (ok) {
-          if (onDone) onDone(!!ok)
-        }
+      // 只有标准接口，试一次就罢：微信 XWEB 连这个方法都不给，给了也 reject。
+      function lockOri(land) {
         var o = so()
-        if (o && typeof o.lock === 'function') {
-          try {
-            var r = o.lock(dir)
-            if (r && typeof r.then === 'function') {
-              r.then(function () { done(true) }, function () { done(false) })
-              return true
-            }
-            done(true)
-            return true
-          } catch (e) {
-            /* 落到老接口 */
-          }
+        if (!o || typeof o.lock !== 'function') return
+        try {
+          var r = o.lock(land ? 'landscape' : 'portrait')
+          if (r && typeof r.catch === 'function') r.catch(function () {})
+        } catch (e) {
+          /* 不支持就算了 */
         }
-        var legacy =
-          typeof screen !== 'undefined' && screen
-            ? screen.lockOrientation || screen.webkitLockOrientation || screen.mozLockOrientation || screen.msLockOrientation
-            : null
-        if (typeof legacy === 'function') {
-          try {
-            var ok = legacy.call(screen, dir)
-            done(ok === false ? false : true)
-            return ok === false ? false : true
-          } catch (e) {
-            done(false)
-            return false
-          }
-        }
-        done(false)
-        return false
       }
-      // 全屏：微信内置浏览器（XWEB）对 requestFullscreen 的实现跟标准版不一样 ——
-      // 有这个方法、也点了，但元素是 documentElement 时它经常直接 reject。
-      // 所以依次试 documentElement → body，标准名 → webkit 前缀，任一成功就收工。
+      // 全屏：documentElement → body，标准名 → webkit 前缀，任一成功算成功。
       function fullOn(el) {
         if (!el) return null
         var fn = el.requestFullscreen || el.webkitRequestFullscreen || el.webkitRequestFullScreen
@@ -2782,112 +2787,37 @@ var bubbleBusyTimer = 0
           }
         }
       }
-      // 真的横过来了吗？三个口子都要看：微信 XWEB 的 screen.orientation.angle
-      // 常年是 0（不随物理旋转更新），只看它会把成功误判成失败。
-      function isLandscape() {
-        try {
-          if (window.matchMedia && window.matchMedia('(orientation: landscape)').matches) return true
-        } catch (e) {
-          /* 忽略 */
-        }
-        try {
-          var vv = window.visualViewport
-          if (vv && vv.width && vv.height && vv.width > vv.height) return true
-        } catch (e) {
-          /* 忽略 */
-        }
-        try {
-          var o = so()
-          if (o && typeof o.type === 'string' && o.type.indexOf('landscape') >= 0) return true
-          if (o && typeof o.angle === 'number' && Math.abs(o.angle) === 90) return true
-        } catch (e) {
-          /* 忽略 */
-        }
-        return false
-      }
-      // 一次点击算一轮：轮次号递增，只有最新一轮的定时器会真的弹提示，
-      // 免得「promise 和 fullscreenchange 两条路都走到」时弹两遍。
-      var warnRound = 0
-      // 全屏 + 方向都试完了，2 秒后还没横过去才提示（避开旋转动画、避开误报）
-      function warnIfStillPortrait(land) {
-        if (!land) return
-        warnRound += 1
-        var mine = warnRound
-        setTimeout(function () {
-          if (mine !== warnRound) return
-          try {
-            if (isLandscape()) return
-            showToast('这个浏览器不让自动横屏：打开手机的自动旋转，把手机转过来就行')
-          } catch (e) {
-            /* 忽略 */
-          }
-        }, 2000)
-      }
-      // 补锁的时刻认事件、不认 promise：XWEB 里 requestFullscreen 的 then
-      // 有时根本不兑现，但 fullscreenchange 一定会来。进了全屏才允许锁方向。
-      function lockOnFullscreen(land) {
-        var fired = false
-        var onFs = function () {
-          if (fired || !fullEl()) return
-          fired = true
-          try {
-            document.removeEventListener('fullscreenchange', onFs, true)
-            document.removeEventListener('webkitfullscreenchange', onFs, true)
-          } catch (e) {
-            /* 忽略 */
-          }
-          lockOri(land)
-        }
-        try {
-          document.addEventListener('fullscreenchange', onFs, true)
-          document.addEventListener('webkitfullscreenchange', onFs, true)
-        } catch (e) {
-          return function () {}
-        }
-        return function () {
-          fired = true
-          try {
-            document.removeEventListener('fullscreenchange', onFs, true)
-            document.removeEventListener('webkitfullscreenchange', onFs, true)
-          } catch (e) {
-            /* 忽略 */
-          }
-        }
-      }
+      var OK_MSG = '横屏全屏成功，点击设置可恢复竖屏'
+      var FAIL_MSG = '此浏览器不支持横屏，点击设置可恢复竖屏'
       function goFull(land) {
-        // 手势里先同步试一次（部分内核要求手势在场才肯受理）
         lockOri(land)
         if (fullEl()) {
-          lockOri(land)
-          warnIfStillPortrait(land)
+          showToast(OK_MSG, 3000)
           return
         }
-        var offFs = lockOnFullscreen(land)
-        var retry = function () {
+        var ok = function () {
+          // 全屏进去了再补锁一次（有的内核要求先进全屏才受理）
           lockOri(land)
-          setTimeout(offFs, 3000)
-          warnIfStillPortrait(land)
+          showToast(OK_MSG, 3000)
+        }
+        var fail = function () {
+          showToast(FAIL_MSG, 3000)
         }
         var p = fullOn(document.documentElement) || fullOn(document.body)
         if (!p) {
-          showToast('这个浏览器不给全屏，请把手机横过来，或用浏览器菜单里的全屏')
+          fail()
           return
         }
         if (typeof p.then === 'function') {
-          p.then(retry, function () {
+          p.then(ok, function () {
+            // 标准接口被拒：再试一次 body + webkit 前缀
             var p2 = fullOn(document.body)
-            if (p2 && typeof p2.then === 'function') {
-              p2.then(retry, function () {
-                showToast('这个浏览器不给全屏，请把手机横过来，或用浏览器菜单里的全屏')
-              })
-            } else if (p2) {
-              retry()
-            } else {
-              showToast('这个浏览器不给全屏，请把手机横过来，或用浏览器菜单里的全屏')
-            }
+            if (p2 && typeof p2.then === 'function') p2.then(ok, fail)
+            else if (p2) ok()
+            else fail()
           })
         } else {
-          retry()
+          ok()
         }
       }
       function backPortrait() {
@@ -2898,13 +2828,20 @@ var bubbleBusyTimer = 0
         } catch (e) {
           /* 忽略 */
         }
-        if (!fullEl()) return
+        if (!fullEl()) {
+          showToast('已经是竖屏了', 3000)
+          return
+        }
+        var done = function () {
+          showToast('已恢复竖屏', 3000)
+        }
         try {
           var fn = document.exitFullscreen || document.webkitExitFullscreen || document.webkitCancelFullScreen
           var p = fn && fn.call(document)
-          if (p && typeof p.catch === 'function') p.catch(function () {})
+          if (p && typeof p.then === 'function') p.then(done, done)
+          else done()
         } catch (e) {
-          /* 忽略 */
+          done()
         }
       }
       return h('div', { class: 'dmp-orient' }, [

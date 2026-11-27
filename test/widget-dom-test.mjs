@@ -1316,36 +1316,28 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
   await tick()
   await tick()
   check('标准全屏被拒时回落到 body + webkit 前缀', fallbackHit === 'body', fallbackHit || '(没有回落)')
-  // v1.8.59：真的横过来了就不该弹「开自动旋转」的提示。
-  // XWEB 的 screen.orientation.angle 常年是 0，所以判定必须同时看 matchMedia /
-  // visualViewport —— 只按 angle 判会把成功误报成失败。
+  // v1.8.60：不再猜「到底横没横过去」，只按全屏成不成给一句 3 秒提示。
+  const toastOf = () =>
+    flat(document.documentElement)
+      .filter((n) => String(n.className || '').indexOf('dmp-toast') >= 0)
+      .filter((n) => String(n.style.display || '') === 'block')
+      .map((n) => String(n.textContent || '')).join('|')
   delete origBody.webkitRequestFullscreen
   origDe.requestFullscreen = () => Promise.resolve()
   origDe.webkitRequestFullscreen = keepFull.deW
-  window.matchMedia = (q) => ({ matches: String(q).indexOf('orientation: landscape') >= 0 })
-  window.visualViewport = { width: 844, height: 390 }
-  const toastBefore = (flat(document.documentElement).filter((n) => String(n.className || '').indexOf('dmp-toast') >= 0) || []).length
   if (land) land.dispatch('click')
-  runTimers('timeout')
-  runTimers('timeout')
   await tick()
-  const toastShown = (flat(document.documentElement).filter((n) => String(n.className || '').indexOf('dmp-toast') >= 0) || []).some((n) => String(n.textContent || '').indexOf('横') >= 0 && String(n.style.display || '') === 'block')
-  check('已经横过来了就不再弹「开自动旋转」的提示', !toastShown, `toast=${toastShown} / 之前 ${toastBefore}`)
-  // 反过来：内核真不让锁方向（还是竖的）就得提示，不能静默
-  window.matchMedia = () => ({ matches: false })
-  window.visualViewport = { width: 390, height: 844 }
-  window.screen = { orientation: { type: 'portrait-primary', angle: 0 } }
+  await tick()
+  check('全屏成功时提示「横屏全屏成功，点击设置可恢复竖屏」', toastOf().indexOf('横屏全屏成功') >= 0, toastOf() || '(没有 toast)')
+  // 反过来：全屏接口全被拒 → 失败提示
+  origDe.requestFullscreen = () => Promise.reject(new Error('denied'))
+  origDe.webkitRequestFullscreen = undefined
+  const toastBeforeFail = toastOf()
+  await tick()
   if (land) land.dispatch('click')
-  runTimers('timeout')
-  runTimers('timeout')
   await tick()
-  const stillToast = (flat(document.documentElement).filter((n) => String(n.className || '').indexOf('dmp-toast') >= 0) || []).some((n) => String(n.textContent || '').indexOf('自动旋转') >= 0 && String(n.style.display || '') === 'block')
-  check('还是竖着的时候要弹「开自动旋转」提示（不静默失败）', stillToast, String(stillToast))
-  window.matchMedia = undefined
-  window.visualViewport = undefined
-  window.matchMedia = undefined
-  window.visualViewport = undefined
-  origDe.requestFullscreen = keepFull.de
+  await tick()
+  check('全屏被拒时提示「此浏览器不支持横屏，点击设置可恢复竖屏」', toastOf().indexOf('此浏览器不支持横屏') >= 0, toastOf() || toastBeforeFail || '(没有 toast)')
   delete origBody.webkitRequestFullscreen
   origDe.requestFullscreen = keepFull.de
   origDe.webkitRequestFullscreen = keepFull.deW
@@ -2167,7 +2159,8 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
 // 横屏 844 > 768，宿主不再把左栏当抽屉，它就是一片 280px 的常驻侧栏 ——
 // 只要它挡在那里，「左栏开着」就恒为真。旧代码用 anyOpen() 一刀切 →
 // 横屏下热区整体失效（用户报的「热区怎么坏了 / 全屏横屏怎么坏了」）。
-// 正确行为：往右划不再去「开」左栏（它已经开着），但往左划仍能拉出右侧面板。
+// v1.8.60 统一规则：只要有一扇开着，就只能把它划回去、反方向无效。
+// 所以横屏左栏常驻（280px 算「开着」）时：往右划什么都不做、往左划把它收成 56px 窄条。
 {
   let leftClicks = 0
   let rightClicks = 0
@@ -2199,13 +2192,58 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
     document.dispatch('pointerup', { target: bare, clientX: 700 + dx, clientY: 400, nodeType: 1 })
   }
   swipe(100)
-  check('26c 横屏左栏已常驻开着，往右划不再去「开」它（不会把左栏收窄）', leftClicks === 0, `点了 ${leftClicks} 次`)
+  check('26c 横屏左栏常驻开着时，往右划不再去「开」它（也不会把左栏收窄）', leftClicks === 0, `点了 ${leftClicks} 次`)
   swipe(-100)
-  check('26c 横屏左栏常驻时，往左划仍能拉出右侧面板', rightClicks === 1, `点了 ${rightClicks} 次`)
+  check('26c 横屏左栏常驻开着时，往左划把它收成窄条（不再去开右面板）',
+    leftClicks === 1 && rightClicks === 0, `left=${leftClicks} right=${rightClicks}`)
   col.remove()
   rp.remove()
   bare.remove()
 }
+
+// ---------- 26d v1.8.60：没有任何一扇开着 → 右划开左栏、左划开右面板 ----------
+{
+  let leftClicks = 0
+  let rightClicks = 0
+  // 左栏是 56px 窄条（关着态）
+  const col = mkEl('div')
+  col.className = 'mP3x-q_sidebarCol'
+  col.getBoundingClientRect = () => ({ left: 0, top: 0, right: 56, bottom: 800, width: 56, height: 800 })
+  const lt = mkEl('button')
+  lt.setAttribute('data-sidebar-toggle', '')
+  lt.click = () => {
+    leftClicks += 1
+  }
+  col.appendChild(lt)
+  document.body.appendChild(col)
+  const rp = mkEl('div')
+  rp.setAttribute('data-sidebar-right-panel', 'push')
+  document.body.appendChild(rp)
+  const rt = mkEl('button')
+  rt.setAttribute('data-sidebar-right-toggle', '')
+  rt.click = () => {
+    rightClicks += 1
+  }
+  rp.appendChild(rt)
+  const bare = mkEl('div')
+  document.body.appendChild(bare)
+  const swipe = (dx) => {
+    document.dispatch('pointerdown', { target: bare, clientX: 700, clientY: 400, nodeType: 1 })
+    document.dispatch('pointermove', { target: bare, clientX: 700 + dx, clientY: 400, nodeType: 1 })
+    document.dispatch('pointerup', { target: bare, clientX: 700 + dx, clientY: 400, nodeType: 1 })
+  }
+  swipe(100)
+  check('26d 56px 窄条不算开着：右划能把它拉开', leftClicks === 1, `点了 ${leftClicks} 次`)
+  // 现在左栏已开（把假列宽改成 280 表示它真的开了），左划只能收它
+  col.getBoundingClientRect = () => ({ left: 0, top: 0, right: 280, bottom: 800, width: 280, height: 800 })
+  swipe(-100)
+  check('26d 左栏开着时左划是收左栏，不是开右面板',
+    leftClicks === 2 && rightClicks === 0, `left=${leftClicks} right=${rightClicks}`)
+  col.remove()
+  rp.remove()
+  bare.remove()
+}
+
 }
 
 console.log(`\n${pass}/${total} 通过`)
