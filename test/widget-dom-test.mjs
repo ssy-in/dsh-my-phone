@@ -1316,6 +1316,24 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
   await tick()
   await tick()
   check('标准全屏被拒时回落到 body + webkit 前缀', fallbackHit === 'body', fallbackHit || '(没有回落)')
+  // v1.8.59：真的横过来了就不该弹「开自动旋转」的提示。
+  // XWEB 的 screen.orientation.angle 常年是 0，所以判定必须同时看 matchMedia /
+  // visualViewport —— 只按 angle 判会把成功误报成失败。
+  delete origBody.webkitRequestFullscreen
+  origDe.requestFullscreen = () => Promise.resolve()
+  origDe.webkitRequestFullscreen = keepFull.deW
+  window.matchMedia = (q) => ({ matches: String(q).indexOf('orientation: landscape') >= 0 })
+  window.visualViewport = { width: 844, height: 390 }
+  const toastBefore = (flat(document.body).filter((n) => String(n.className || '').indexOf('dmp-toast') >= 0) || []).length
+  if (land) land.dispatch('click')
+  runTimers('timeout')
+  runTimers('timeout')
+  await tick()
+  const toastShown = (flat(document.body).filter((n) => String(n.className || '').indexOf('dmp-toast') >= 0) || []).some((n) => String(n.textContent || '').indexOf('横') >= 0 && String(n.style.display || '') === 'block')
+  check('已经横过来了就不再弹「开自动旋转」的提示', !toastShown, `toast=${toastShown} / 之前 ${toastBefore}`)
+  window.matchMedia = undefined
+  window.visualViewport = undefined
+  origDe.requestFullscreen = keepFull.de
   delete origBody.webkitRequestFullscreen
   origDe.requestFullscreen = keepFull.de
   origDe.webkitRequestFullscreen = keepFull.deW
