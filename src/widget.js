@@ -2716,8 +2716,8 @@ var bubbleBusyTimer = 0
       ]
     }
 
-    // v1.8.53：手机端横竖屏开关。iOS Safari 不支持 orientation.lock ——
-    // 锁不住就只进全屏，不报错、不拦界面。
+    // v1.8.53：手机端横竖屏开关。iOS Safari / 微信 XWEB 不支持方向锁 ——
+    // 锁不住就只进全屏，并在真没转过去时提示用户开自动旋转。
     function orientBtns() {
       function fullEl() {
         return document.fullscreenElement || document.webkitFullscreenElement || null
@@ -2726,16 +2726,23 @@ var bubbleBusyTimer = 0
         if (typeof screen === 'undefined' || !screen) return null
         return screen.orientation || screen.webkitOrientation || screen.mozOrientation || null
       }
-      // 锁方向。必须在点击这一次手势里同步调到，否则内核会把「用户激活」判失效
-      // 直接拒掉 —— 这就是之前「全屏进去了、画面还是竖着」的原因。
-      // 三种口子都试：标准的 screen.orientation.lock、老式 screen.lockOrientation 家族。
-      function lockOri(land) {
+      // 锁方向。返回 true 只代表「内核受理了」，真实结果要看 promise。
+      // 标准接口被拒是异步的（全屏前调用一律 NotSupportedError），所以调用方
+      // 必须在全屏成功后再补一次 —— 这才是昨天能转过去的那条路径。
+      function lockOri(land, onDone) {
         var dir = land ? 'landscape' : 'portrait'
+        var done = function (ok) {
+          if (onDone) onDone(!!ok)
+        }
         var o = so()
         if (o && typeof o.lock === 'function') {
           try {
             var r = o.lock(dir)
-            if (r && typeof r.catch === 'function') r.catch(function () {})
+            if (r && typeof r.then === 'function') {
+              r.then(function () { done(true) }, function () { done(false) })
+              return true
+            }
+            done(true)
             return true
           } catch (e) {
             /* 落到老接口 */
@@ -2747,12 +2754,15 @@ var bubbleBusyTimer = 0
             : null
         if (typeof legacy === 'function') {
           try {
-            legacy.call(screen, dir)
-            return true
+            var ok = legacy.call(screen, dir)
+            done(ok === false ? false : true)
+            return ok === false ? false : true
           } catch (e) {
+            done(false)
             return false
           }
         }
+        done(false)
         return false
       }
       // 全屏：微信内置浏览器（XWEB）对 requestFullscreen 的实现跟标准版不一样 ——
@@ -2772,53 +2782,112 @@ var bubbleBusyTimer = 0
           }
         }
       }
-      // 全屏里仍是竖的？说明这个内核根本不支持方向锁（微信 XWEB 常见）。
-      // 那就别假装成功：直接告诉用户怎么手动横过来，比什么都不发生强。
+      // 真的横过来了吗？三个口子都要看：微信 XWEB 的 screen.orientation.angle
+      // 常年是 0（不随物理旋转更新），只看它会把成功误判成失败。
+      function isLandscape() {
+        try {
+          if (window.matchMedia && window.matchMedia('(orientation: landscape)').matches) return true
+        } catch (e) {
+          /* 忽略 */
+        }
+        try {
+          var vv = window.visualViewport
+          if (vv && vv.width && vv.height && vv.width > vv.height) return true
+        } catch (e) {
+          /* 忽略 */
+        }
+        try {
+          var o = so()
+          if (o && typeof o.type === 'string' && o.type.indexOf('landscape') >= 0) return true
+          if (o && typeof o.angle === 'number' && Math.abs(o.angle) === 90) return true
+        } catch (e) {
+          /* 忽略 */
+        }
+        return false
+      }
+      // 一次点击算一轮：轮次号递增，只有最新一轮的定时器会真的弹提示，
+      // 免得「promise 和 fullscreenchange 两条路都走到」时弹两遍。
+      var warnRound = 0
+      // 全屏 + 方向都试完了，2 秒后还没横过去才提示（避开旋转动画、避开误报）
       function warnIfStillPortrait(land) {
         if (!land) return
+        warnRound += 1
+        var mine = warnRound
         setTimeout(function () {
+          if (mine !== warnRound) return
           try {
-            var o = so()
-            var angled = o && typeof o.angle === 'number' ? Math.abs(o.angle) === 90 : false
-            if (angled) return
-            if (window.innerHeight <= window.innerWidth) return
+            if (isLandscape()) return
             showToast('这个浏览器不让自动横屏：打开手机的自动旋转，把手机转过来就行')
           } catch (e) {
             /* 忽略 */
           }
-        }, 1100)
+        }, 2000)
+      }
+      // 补锁的时刻认事件、不认 promise：XWEB 里 requestFullscreen 的 then
+      // 有时根本不兑现，但 fullscreenchange 一定会来。进了全屏才允许锁方向。
+      function lockOnFullscreen(land) {
+        var fired = false
+        var onFs = function () {
+          if (fired || !fullEl()) return
+          fired = true
+          try {
+            document.removeEventListener('fullscreenchange', onFs, true)
+            document.removeEventListener('webkitfullscreenchange', onFs, true)
+          } catch (e) {
+            /* 忽略 */
+          }
+          lockOri(land)
+        }
+        try {
+          document.addEventListener('fullscreenchange', onFs, true)
+          document.addEventListener('webkitfullscreenchange', onFs, true)
+        } catch (e) {
+          return function () {}
+        }
+        return function () {
+          fired = true
+          try {
+            document.removeEventListener('fullscreenchange', onFs, true)
+            document.removeEventListener('webkitfullscreenchange', onFs, true)
+          } catch (e) {
+            /* 忽略 */
+          }
+        }
       }
       function goFull(land) {
-        // 1) 先在手势里同步锁一次（有些内核只要手势、不要求全屏）
-        var locked = lockOri(land)
+        // 手势里先同步试一次（部分内核要求手势在场才肯受理）
+        lockOri(land)
         if (fullEl()) {
-          // 2) 已经在全屏：只差方向，再试一次新接口兜底
-          if (!locked) lockOri(land)
+          lockOri(land)
           warnIfStillPortrait(land)
           return
+        }
+        var offFs = lockOnFullscreen(land)
+        var retry = function () {
+          lockOri(land)
+          setTimeout(offFs, 3000)
+          warnIfStillPortrait(land)
         }
         var p = fullOn(document.documentElement) || fullOn(document.body)
         if (!p) {
-          // 一个能用的全屏接口都没有（微信电脑版内置浏览器、iOS 微信都常这样）
           showToast('这个浏览器不给全屏，请把手机横过来，或用浏览器菜单里的全屏')
           return
         }
-        var done = function () {
-          if (!locked) lockOri(land) // 全屏之后有的内核才允许锁
-          warnIfStillPortrait(land)
-        }
         if (typeof p.then === 'function') {
-          p.then(done, function () {
-            // 标准接口被拒：再试一次 webkit 前缀，通常 XWEB 吃这一套
+          p.then(retry, function () {
             var p2 = fullOn(document.body)
-            if (p2 && typeof p2.then === 'function') p2.then(done, function () {
+            if (p2 && typeof p2.then === 'function') {
+              p2.then(retry, function () {
+                showToast('这个浏览器不给全屏，请把手机横过来，或用浏览器菜单里的全屏')
+              })
+            } else if (p2) {
+              retry()
+            } else {
               showToast('这个浏览器不给全屏，请把手机横过来，或用浏览器菜单里的全屏')
-            })
-            else if (p2) done()
-            else showToast('这个浏览器不给全屏，请把手机横过来，或用浏览器菜单里的全屏')
+            }
           })
         } else {
-          done()
+          retry()
         }
       }
       function backPortrait() {
