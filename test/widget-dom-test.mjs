@@ -291,6 +291,8 @@ const window = {
   history,
   dispatchEvent: () => true,
   prompt: () => null,
+  // v1.8.58：热区的「横滑容器让位」要用 overflow-x 判据，测试里得能查到
+  getComputedStyle: (n) => ({ overflowX: String((n && n.style && n.style.overflowX) || 'visible') }),
 }
 const navigator = { clipboard: { writeText: async () => {} } }
 
@@ -1784,19 +1786,34 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
   const beforeL = leftClicks
   dragL(100)
   check('23 左侧抽屉往右拖不收（方向反了）', leftClicks === beforeL, `还是 ${leftClicks} 次`)
-  // 5b) 收起后不能「闪一下开到最大」：内联 transform 必须留到宿主过渡结束。
-  // 旧写法固定 300ms 清内联，而宿主收起过渡是 0.3s（--ds-transition-duration-slow），
-  // 清早了两帧 → 元素先弹回偏移 0（完整宽度）再被宿主滑走，肉眼就是闪一下。
-  // 这里 460ms 前绝不能清；transitionend 一到要立刻清。
+  // 5b) 收起后不能「闪一下开到最大」：清 inline transform 必须等宿主状态落地。
+  //    宿主的收起过渡是 0.3s；我们写死了 inline 收起位，清早了元素会立刻回到
+  //    CSS 的 translateX(0)（完整打开），再被宿主滑走 —— 就是「闪到最大再缩回边上」。
   dragL(-100)
-  const beforeFlash = String(fakeLeft.style.transform || '')
-  check('23 收起动画期间内联位移还在（不会提前弹回原位）', beforeFlash.indexOf('translateX') >= 0, beforeFlash || '(空)')
-  fakeLeft.dispatch('transitionend')
-  await tick()
-  check('23 transitionend 之后内联位移被清掉', String(fakeLeft.style.transform || '') === '', String(fakeLeft.style.transform))
+  check('23 松手后内联位移先停在收起位（不等宿主）', String(fakeLeft.style.transform || '').indexOf('translateX') >= 0, String(fakeLeft.style.transform || '(空)'))
+  // 宿主还没把收起状态渲染上去（没有 data-sidebar-collapsed），内联不能清
+  runTimers('timeout')
+  runTimers('timeout')
+  check('23 宿主状态未落地时内联位移不能被清掉', String(fakeLeft.style.transform || '').indexOf('translateX') >= 0, String(fakeLeft.style.transform || '(空)'))
+  // 宿主落地：帧上打 data-sidebar-collapsed。
+  // 注意先把 fakeLeft 从 body 摘下来再挂进 frame —— 假 DOM 的 appendChild 不会
+  // 自动从旧父节点摘，留着会变成「body 里还挂着一个 role=dialog 的抽屉」，
+  // 后面 25 组的 anyOpen() 就恒为 true、热区全部失效。
   fakeLeft.remove()
+  const frame = mkEl('div')
+  frame.setAttribute('data-sidebar-collapsed', '')
+  document.body.appendChild(frame)
+  frame.appendChild(fakeLeft)
+  for (let i = 0; i < 12; i += 1) {
+    runTimers('timeout')
+    await tick()
+  }
+  check('23 宿主落地并走完过渡后内联位移被清掉', String(fakeLeft.style.transform || '') === '', String(fakeLeft.style.transform || '(空)'))
+  // 假 DOM 的 appendChild 不做「从旧父节点摘下来」，所以要两边都摘，
+  // 否则这个 role=dialog 的假抽屉会一直挂着，后面 25 组 anyOpen() 恒为 true。
+  frame.remove()
 
-  // 6) 宿主右侧面板向右拖 100px → 点它的收起键
+    // 6) 宿主右侧面板向右拖 100px → 点它的收起键
   let rightClicks = 0
   const fakeRight = mkEl('div')
   fakeRight.setAttribute('data-sidebar-right-panel', 'push')
@@ -2023,6 +2040,7 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
   const scroller = mkEl('div')
   scroller.scrollWidth = 900
   scroller.clientWidth = 380
+  scroller.style.overflowX = 'auto'
   const codeBlock = mkEl('pre')
   scroller.appendChild(codeBlock)
   document.body.appendChild(scroller)
@@ -2030,6 +2048,21 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
   dragAt(codeBlock, 700, 100)
   check('25b 起手在横向可滚动容器里时不接管（让位给代码块横滑）', left25b === before25c, `还是 ${left25b} 次`)
   scroller.remove()
+
+  // 反过来：宿主消息列表是 overflow-x:hidden，任何长代码块都会让它的 scrollWidth
+  // 超过 clientWidth。如果只按溢出判，整页任何位置起手都会被判成「在横滑容器里」，
+  // 热区就等于完全失效 —— 这就是用户报的「热区怎么坏了」。
+  const hiddenList = mkEl('div')
+  hiddenList.style.overflowX = 'hidden'
+  hiddenList.scrollWidth = 900
+  hiddenList.clientWidth = 380
+  const hiddenMsg = mkEl('div')
+  hiddenList.appendChild(hiddenMsg)
+  document.body.appendChild(hiddenList)
+  const before25d2 = left25b
+  dragAt(hiddenMsg, 700, 100)
+  check('25b 裁切型溢出（overflow-x:hidden）不算横滑容器，热区照常生效', left25b === before25d2 + 1, `点了 ${left25b} 次`)
+  hiddenList.remove()
 
   host25b.remove()
   body25b.remove()
@@ -2089,6 +2122,50 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
   check('26b 左栏滑到屏幕外时中间右划仍能拉出左栏', leftClicks === 1, `点了 ${leftClicks} 次`)
   col.remove()
   bare.remove()
+
+// ---------- 26c 横屏（左栏常驻开着）时热区照样可用（v1.8.58 修） ----------
+// 横屏 844 > 768，宿主不再把左栏当抽屉，它就是一片 280px 的常驻侧栏 ——
+// 只要它挡在那里，「左栏开着」就恒为真。旧代码用 anyOpen() 一刀切 →
+// 横屏下热区整体失效（用户报的「热区怎么坏了 / 全屏横屏怎么坏了」）。
+// 正确行为：往右划不再去「开」左栏（它已经开着），但往左划仍能拉出右侧面板。
+{
+  let leftClicks = 0
+  let rightClicks = 0
+  const col = mkEl('div')
+  col.className = 'mP3x-q_sidebarCol'
+  col.getBoundingClientRect = () => ({ left: 0, top: 0, right: 280, bottom: 800, width: 280, height: 800 })
+  const lt = mkEl('button')
+  lt.setAttribute('data-sidebar-toggle', '')
+  lt.click = () => {
+    leftClicks += 1
+  }
+  col.appendChild(lt)
+  document.body.appendChild(col)
+  // 右侧面板是关着的：容器在，但没有 data-sidebar-right-open
+  const rp = mkEl('div')
+  rp.setAttribute('data-sidebar-right-panel', 'push')
+  document.body.appendChild(rp)
+  const rt = mkEl('button')
+  rt.setAttribute('data-sidebar-right-toggle', '')
+  rt.click = () => {
+    rightClicks += 1
+  }
+  rp.appendChild(rt)
+  const bare = mkEl('div')
+  document.body.appendChild(bare)
+  const swipe = (dx) => {
+    document.dispatch('pointerdown', { target: bare, clientX: 700, clientY: 400, nodeType: 1 })
+    document.dispatch('pointermove', { target: bare, clientX: 700 + dx, clientY: 400, nodeType: 1 })
+    document.dispatch('pointerup', { target: bare, clientX: 700 + dx, clientY: 400, nodeType: 1 })
+  }
+  swipe(100)
+  check('26c 横屏左栏已常驻开着，往右划不再去「开」它（不会把左栏收窄）', leftClicks === 0, `点了 ${leftClicks} 次`)
+  swipe(-100)
+  check('26c 横屏左栏常驻时，往左划仍能拉出右侧面板', rightClicks === 1, `点了 ${rightClicks} 次`)
+  col.remove()
+  rp.remove()
+  bare.remove()
+}
 }
 
 console.log(`\n${pass}/${total} 通过`)

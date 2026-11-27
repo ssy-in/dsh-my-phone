@@ -425,12 +425,31 @@ var bubbleBusyTimer = 0
   }
   // 起手点落在能横向滚动的容器里时不接管：代码块、宽表格、能左右平移的图片区
   // 本来就要吃横向手势，热区抢过来就变成「想横滑结果开了抽屉」。
+  //
+  // v1.8.58 修正：第一版只看 `scrollWidth > clientWidth`，结果在宿主聊天页上
+  // 「热区整个失效」—— 宿主的消息列表是 `overflow-x: hidden`，任何一条消息里有
+  // 长代码块 / 长 URL / 宽表格，那个列表的 scrollWidth 就永远大过 clientWidth，
+  // 而它又是整页内容区的祖先，于是**页面里任何位置起手都被判成「在横滑容器里」**。
+  // 只有 `overflow-x` 真是 auto/scroll/overlay 的容器才算数（hidden 是「裁掉」不是「能滑」）。
   function inHScroller(target) {
     return !!eachUp(target, function (n) {
       try {
         var sw = Number(n.scrollWidth) || 0
         var cw = Number(n.clientWidth) || 0
-        return sw > cw + 4 && sw > 0
+        if (!(sw > cw + 8 && cw > 0)) return false
+        var ox = ''
+        if (window.getComputedStyle) {
+          var cs = window.getComputedStyle(n)
+          ox = String((cs && (cs.overflowX || cs.overflow)) || '').toLowerCase()
+        }
+        if (!ox) {
+          try {
+            ox = String((n.style && n.style.overflowX) || '').toLowerCase()
+          } catch (e) {
+            ox = ''
+          }
+        }
+        return ox === 'auto' || ox === 'scroll' || ox === 'overlay'
       } catch (e) {
         return false
       }
@@ -484,6 +503,18 @@ var bubbleBusyTimer = 0
     if (findEl(isRightDrawer)) return true
     return !!findLeftCol()
   }
+  // 热区划出抽屉时，只对「当前还关着」的那一侧动手。
+  // 竖屏：左栏是抽屉，收起时整块滑出屏幕外 → leftDrawerNow() 为假。
+  // 横屏（844 > 768）：宿主不再把左栏当抽屉，它是一列实打实的 280px 侧栏 →
+  // 永远是「开着」的，此时再去 openSide('left') 等于把它收成 56px 窄条。
+  // 之前用 anyOpen() 一刀切，结果横屏下左栏恒算开着 → 热区整体失效，
+  // 就是用户报的「热区怎么坏了 / 全屏横屏怎么坏了」。
+  function leftOpenNow() {
+    return !!findEl(isLeftDrawer) || !!findLeftCol()
+  }
+  function rightOpenNow() {
+    return !!findEl(isRightDrawer)
+  }
   function toggleOf(kind) {
     var attr = kind === 'left' ? 'data-sidebar-toggle' : 'data-sidebar-right-toggle'
     // 收起态下宿主的抽屉容器往往没有 role/aria-modal（isLeftDrawer 认不出来），
@@ -502,10 +533,19 @@ var bubbleBusyTimer = 0
     return (btn && btn.click) ? btn : null
   }
   // 展开：先让宿主翻状态，再给容器一个 28px 的滑入 + 淡入，避免硬跳。
+  // 注意取元素要放在点击之前：竖屏左抽屉收起时整块被 translate(-100%) 推到屏幕外，
+  // 点开关之后 React 要等一帧才改状态，那一刻还拿不到「开着」的节点；横屏的左栏
+  // 干脆没有 role=dialog（它不是抽屉，是普通网格列），isLeftDrawer() 也认不出。
+  function openSideTarget(kind) {
+    if (kind === 'left') {
+      return findEl(function (n) { return clsSuffix(n, 'sidebarCol') }) || findEl(isLeftDrawer)
+    }
+    return findEl(isRightDrawer) || findEl(function (n) { return attrOf(n, 'data-sidebar-right-panel') !== null })
+  }
   function openSide(kind) {
+    var el = openSideTarget(kind)
     var btn = toggleOf(kind)
     if (btn) btn.click()
-    var el = kind === 'left' ? (findLeftCol() || findEl(isLeftDrawer)) : findEl(isRightDrawer)
     if (!el || !el.style) return
     var from = kind === 'left' ? -28 : 28
     try {
@@ -648,21 +688,33 @@ var bubbleBusyTimer = 0
       waitClear(el, d.kind)
     }
 
-    // 清内联样式的时机不能拍脑袋定个 300ms —— 宿主的收起过渡是
-    // `--ds-transition-duration-slow`（0.3s，见 ui-theme 的 base.css），我们固定 300ms
-    // 清掉时它往往还差一两帧没走完；内联 transform 一撤，元素立刻回到偏移 0（完整宽度），
-    // 于是画出「闪一下开到最大、然后再滑走」的那一帧 —— 就是用户看到的现象。
-    // 现在等宿主那条过渡真正结束（transitionend）再清，外加 460ms 兜底。
+    // 宿主的收起状态是不是「已经真的落地了」。
+    // 这是「闪一下开到最大」的真正开关：我们写死了 inline transform = 收起后的位置，
+    // 清掉它的时候如果 React 还没把收起状态渲染上去，元素就会立刻回到 CSS 的
+    // translateX(0)（= 完整打开），接着宿主再补一段它自己的 0.3s 收起动画 ——
+    // 肉眼就是「闪到最大、再缩回边上」。所以必须等宿主状态落地才清。
+    function hostClosed(el, kind) {
+      try {
+        if (window.getComputedStyle) {
+          var cs = window.getComputedStyle(el)
+          if (cs && String(cs.visibility || '') === 'hidden') return true
+        }
+        if (kind === 'right') return attrOf(el, 'data-sidebar-right-open') === null
+        var frame = eachUp(el, function (n) {
+          return attrOf(n, 'data-sidebar-collapsed') !== null
+        })
+        return !!frame
+      } catch (e) {
+        return false
+      }
+    }
+
     function waitClear(el, kind) {
       var done = false
+      var tries = 0
       function fin() {
         if (done) return
         done = true
-        try {
-          el.removeEventListener('transitionend', onEnd, true)
-        } catch (e) {
-          /* 忽略 */
-        }
         try {
           el.style.transition = ''
           el.style.transform = ''
@@ -671,15 +723,24 @@ var bubbleBusyTimer = 0
           /* 忽略 */
         }
       }
-      function onEnd() {
-        fin()
+      // 轮询不用 requestAnimationFrame：这里只需要「状态大概落地了」，50ms 一档足够，
+      // 而且 setTimeout 在测试里是可控的（raf 被同步化后会变成死递归）。
+      function tick() {
+        if (done) return
+        tries += 1
+        if (hostClosed(el, kind)) {
+          // 宿主收起过渡是 --ds-transition-duration-slow（0.3s）。状态落地后
+          // 再让它走完这段，清掉 inline 时才不会看到「回弹到打开位」的那一帧。
+          setTimeout(fin, 340)
+          return
+        }
+        if (tries > 14) {
+          fin()
+          return
+        }
+        setTimeout(tick, 50)
       }
-      try {
-        el.addEventListener('transitionend', onEnd, true)
-      } catch (e) {
-        /* 忽略 */
-      }
-      setTimeout(fin, 460)
+      setTimeout(tick, 50)
     }
 
     // 真正认手势的只有这里：pointer 与 touch 两套事件共用 begin/step/stop。
@@ -724,10 +785,14 @@ var bubbleBusyTimer = 0
         kind = 'leftcol'
       }
       if (!kind) {
-        // 全关状态 + 中间热区：左划开左栏、右划开右面板。不做跟手。
+        // 全关状态 + 中间热区：右划开左栏、左划开右面板。不做跟手。
         // 只在手机端生效 —— 桌面上用鼠标从页面中间拖是「选中/拖拽」，不该弹抽屉。
         if (!IS_MOBILE && !window.__dshMyPhoneForceMobile) return
-        if (anyOpen()) return
+        // 面板/抽屉开着时它本来就盖住大半屏，热区不该抢它的手势。
+        // 注意这里只数「真的抽屉」，不数横屏常驻的左栏列 —— 横屏那片 280px
+        // 侧栏一直在，把它算成「开着」会让热区在横屏下永远失效。
+        if (panel && panel.isOpen && panel.isOpen()) return
+        if (findEl(isLeftDrawer) || findEl(isRightDrawer)) return
         if (inHScroller(target)) return
         var vw0 = vw()
         var edge0 = hotEdge()
@@ -818,8 +883,12 @@ var bubbleBusyTimer = 0
         if (axis !== 'x') return
         // 内容跟着手指走：往右划 → 左边那块被「拉开」→ 开左栏；
         // 往左划 → 右边那块被拉开 → 开右侧面板。
-        if (v > OPEN_MIN) openSide('left')
-        else if (v < -OPEN_MIN) openSide('right')
+        // 只看要开的那一侧关没关：横屏左栏常驻开着，那就不该再「开」它。
+        if (v > OPEN_MIN) {
+          if (!leftOpenNow()) openSide('left')
+        } else if (v < -OPEN_MIN) {
+          if (!rightOpenNow()) openSide('right')
+        }
         return
       }
       if (drag.kind === 'leftcol') {
@@ -2238,6 +2307,27 @@ var bubbleBusyTimer = 0
       syncViewportVar()
       applyPos()
     })
+    // v1.8.58：横竖屏切换 / 进出全屏时，宿主的布局会整块翻面（`viewport < 768` 决定
+    // 侧栏是不是抽屉、右栏会不会被算成 0），我们算热区、认抽屉的那几个判据全都跟着变。
+    // 只监听 resize 的话，在部分安卓机上旋转后球会停在旧坐标、气泡错位，
+    // 面板也是旧的版式 —— 用户报的「全屏横屏怎么坏了」就是这一层。
+    function relayout() {
+      syncViewportVar()
+      applyPos()
+      placeBubble()
+      if (panel && panel.isOpen && panel.isOpen()) render()
+    }
+    try {
+      window.addEventListener('orientationchange', relayout)
+    } catch (e) {
+      /* 老浏览器忽略 */
+    }
+    try {
+      document.addEventListener('fullscreenchange', relayout)
+      document.addEventListener('webkitfullscreenchange', relayout)
+    } catch (e) {
+      /* 忽略 */
+    }
     // v1.8.56：软键盘 / 浏览器工具栏伸缩时只有 visualViewport 会动，球和气泡要跟着重算，
     // 否则键盘把球盖住、气泡和球错位（手机上最常见的就是「点不到球」）。
     // v1.8.57：顺便把可用高度写进 --dmp-vv-h，弹窗的最大高度跟着让位。
