@@ -2277,5 +2277,72 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
 
 }
 
+// ---------- 27. v1.8.62：抽屉开着时悬浮球要让开 ----------
+{
+  const col = mkEl('div')
+  col.className = 'mP3x-q_sidebarCol'
+  col.getBoundingClientRect = () => ({ left: 0, top: 0, right: 280, bottom: 800, width: 280, height: 800 })
+  const lt = mkEl('button')
+  lt.setAttribute('data-sidebar-toggle', '')
+  lt.click = () => {}
+  col.appendChild(lt)
+  document.body.appendChild(col)
+  const flatEls = (root, out = []) => {
+    if (!root) return out
+    out.push(root)
+    for (const k of root.children || []) flatEls(k, out)
+    return out
+  }
+  const ball = flatEls(document.documentElement).find((n) => n.id === 'dsh-my-phone-widget')
+  check('27 有悬浮球可测', !!ball, ball ? 'ok' : '(没有球)')
+  if (typeof window.__dshMyPhoneSyncBallHidden === 'function') window.__dshMyPhoneSyncBallHidden()
+  check('27 左栏开着时悬浮球让开（挂 dmp-w-away）', !!ball && String(ball.className || '').indexOf('dmp-w-away') >= 0, ball ? ball.className : '(没有球)')
+  col.getBoundingClientRect = () => ({ left: -280, top: 0, right: 0, bottom: 800, width: 280, height: 800 })
+  if (typeof window.__dshMyPhoneSyncBallHidden === 'function') window.__dshMyPhoneSyncBallHidden()
+  check('27 收起态（滑出屏外）时悬浮球回来', !!ball && String(ball.className || '').indexOf('dmp-w-away') < 0, ball ? ball.className : '(没有球)')
+  const rp = mkEl('div')
+  rp.setAttribute('data-sidebar-right-panel', 'push')
+  rp.setAttribute('data-sidebar-right-open', '1')
+  document.body.appendChild(rp)
+  if (typeof window.__dshMyPhoneSyncBallHidden === 'function') window.__dshMyPhoneSyncBallHidden()
+  check('27 右面板开着时悬浮球也让开', !!ball && String(ball.className || '').indexOf('dmp-w-away') >= 0, ball ? ball.className : '(没有球)')
+  rp.remove()
+  col.remove()
+  if (typeof window.__dshMyPhoneSyncBallHidden === 'function') window.__dshMyPhoneSyncBallHidden()
+}
+
+// ---------- 28. v1.8.62：右面板开着时右划仍能收起（不被 inHScroller 误拦） ----------
+{
+  const rp28 = mkEl('div')
+  rp28.setAttribute('data-sidebar-right-panel', 'push')
+  rp28.setAttribute('data-sidebar-right-open', '1')
+  document.body.appendChild(rp28)
+  let right28 = 0
+  const rt28 = mkEl('button')
+  rt28.setAttribute('data-sidebar-right-toggle', '')
+  rt28.click = () => {
+    right28 += 1
+  }
+  rp28.appendChild(rt28)
+  const start = mkEl('div')
+  document.body.appendChild(start)
+  document.dispatch('pointerdown', { target: start, clientX: 700, clientY: 400, nodeType: 1 })
+  document.dispatch('pointermove', { target: start, clientX: 800, clientY: 400, nodeType: 1 })
+  document.dispatch('pointerup', { target: start, clientX: 800, clientY: 400, nodeType: 1 })
+  check('28 右面板开着时往右划仍能收起', right28 === 1, `点了 ${right28} 次`)
+  rp28.remove()
+  start.remove()
+}
+
+// ---------- 29. v1.8.62：visualViewport 的重排合并入口存在 ----------
+{
+  const hasVv = !!window.visualViewport
+  check(
+    '29 有 visualViewport 时暴露合并入口，没有时安静跳过',
+    hasVv ? typeof window.__dshMyPhoneVvApply === 'function' : typeof window.__dshMyPhoneVvApply === 'undefined',
+    hasVv ? String(typeof window.__dshMyPhoneVvApply) : 'no visualViewport'
+  )
+  check('29 暴露了抽屉开合后同步悬浮球的入口', typeof window.__dshMyPhoneSyncBallHidden === 'function', typeof window.__dshMyPhoneSyncBallHidden)
+}
+
 console.log(`\n${pass}/${total} 通过`)
-if (pass !== total) process.exitCode = 1

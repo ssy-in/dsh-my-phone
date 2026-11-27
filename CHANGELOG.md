@@ -1,3 +1,17 @@
+## v1.8.62
+
+### 抽屉打开时悬浮球让开
+左右抽屉、右侧面板、横屏那片 280px 常驻左栏，只要有一扇开着，悬浮球就淡出并把 `pointer-events` 关掉 —— 它悬在 `z-index: 2147483646`，宿主的抽屉只有 `z-index: 71`，球一定盖在上面，挡按钮的是球不是抽屉。判据直接复用手势那套（`leftOpenNow()` / `isRightDrawer()`），所以竖屏、横屏一致。宿主自己打开抽屉时我们看不到 React 状态，靠三处触发：点击后 80ms / 340ms 各查一次、滑动开关后 60ms 查一次、每轮快照 `paint()` 里顺手核对。收起后自动回来，新 CSS 类 `dmp-w-away`（`opacity:0; pointer-events:none; transform:scale(.86)`）。
+
+### 输入 / 切页时的卡顿
+1. **`visualViewport` 重排合并**：原来键盘每一帧上滑都跑 `syncViewportVar()` + `applyPos()` + `placeBubble()`，而 `placeBubble()` 里有 `offsetWidth/offsetHeight` 与 `getBoundingClientRect()` 两次强制同步布局。现在用 `requestAnimationFrame` 合并到一帧一次、高度变化小于 8px 的抖动直接跳过、且只在连接弹窗真开着时才重算气泡。
+2. **手势起手不再遍历整棵树**：`begin()` 里的 `findEl(isLeftDrawer)`、`findEl(isRightDrawer)`、`findLeftCol()` 原来各扫一遍 `document.body`（找不到还要再扫 `documentElement`），长会话下按一下手指就是几万节点 × 3~6 趟。新增 `surveySide(target)`：沿起手点祖先链一次走完，同时判左抽屉、右面板、横屏常驻左栏、起手落在谁的地盘上。
+3. **横滑容器判据分层**：`inHScroller` 改成起手点附近 4 层内直接判，再往外的祖先只做便宜的 `scrollWidth/clientWidth` 粗筛，真溢出了才读 `getComputedStyle`。
+4. **`touchmove` 不再全程 `passive:false`**：文档级、捕获阶段、非 passive 的 `touchmove` 会让浏览器不敢对滚动走异步快路径。现在默认 `passive:true` 挂，只有轴锁定成横向（或拖弹窗）时才摘掉重挂 `passive:false`，`stop()` 时再摘回。测试缝：`window.__dshMyPhoneStrictMove` / `__dshMyPhoneRelaxMove` / `__dshMyPhoneVvApply` / `__dshMyPhoneSyncBallHidden`。
+
+### 测试
+`test/widget-dom-test.mjs` 172 → 179：新增「左栏开着时悬浮球让开 / 收起态回来 / 右面板开着也让开」「右面板开着时右划仍能收起（不被 inHScroller 误拦）」「visualViewport 合并入口与悬浮球同步入口存在」。全部同步横屏判据。
+
 ## v1.8.61
 
 ### 横屏提示改成「真的横过来了没有」

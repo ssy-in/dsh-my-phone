@@ -433,29 +433,49 @@ var bubbleBusyTimer = 0
   // 长代码块 / 长 URL / 宽表格，那个列表的 scrollWidth 就永远大过 clientWidth，
   // 而它又是整页内容区的祖先，于是**页面里任何位置起手都被判成「在横滑容器里」**。
   // 只有 `overflow-x` 真是 auto/scroll/overlay 的容器才算数（hidden 是「裁掉」不是「能滑」）。
-  function inHScroller(target) {
-    return !!eachUp(target, function (n) {
-      try {
-        var sw = Number(n.scrollWidth) || 0
-        var cw = Number(n.clientWidth) || 0
-        if (!(sw > cw + 8 && cw > 0)) return false
-        var ox = ''
-        if (window.getComputedStyle) {
-          var cs = window.getComputedStyle(n)
-          ox = String((cs && (cs.overflowX || cs.overflow)) || '').toLowerCase()
-        }
-        if (!ox) {
-          try {
-            ox = String((n.style && n.style.overflowX) || '').toLowerCase()
-          } catch (e) {
-            ox = ''
-          }
-        }
-        return ox === 'auto' || ox === 'scroll' || ox === 'overlay'
-      } catch (e) {
-        return false
+  function canHScroll(n) {
+    try {
+      var sw = Number(n.scrollWidth) || 0
+      var cw = Number(n.clientWidth) || 0
+      if (!(sw > cw + 8 && cw > 0)) return false
+      var ox = ''
+      if (window.getComputedStyle) {
+        var cs = window.getComputedStyle(n)
+        ox = String((cs && (cs.overflowX || cs.overflow)) || '').toLowerCase()
       }
-    })
+      if (!ox) {
+        try {
+          ox = String((n.style && n.style.overflowX) || '').toLowerCase()
+        } catch (e) {
+          ox = ''
+        }
+      }
+      return ox === 'auto' || ox === 'scroll' || ox === 'overlay'
+    } catch (e) {
+      return false
+    }
+  }
+  // v1.8.62 性能：原来在 touchstart 里对整条祖先链逐个 getComputedStyle，
+  // 长会话下按一下手指就要走几十次同步样式计算。改成「先看最上面几层」：
+  // 真正需要横滑的容器（代码块 / 宽表格 / 可平移图片）几乎都在起手点附近 4 层内，
+  // 超出 4 层再只做便宜的 scrollWidth 粗筛，命中才去读计算样式。
+  function inHScroller(target) {
+    var n = target
+    var depth = 0
+    while (n && n.nodeType === 1 && depth < 4) {
+      if (canHScroll(n)) return true
+      n = n.parentNode
+      depth += 1
+    }
+    while (n && n.nodeType === 1) {
+      try {
+        if (Number(n.scrollWidth) > Number(n.clientWidth) + 8 && Number(n.clientWidth) > 0 && canHScroll(n)) return true
+      } catch (e) {
+        /* 忽略 */
+      }
+      n = n.parentNode
+    }
+    return false
   }
   // 构建工具给宿主的类名加了哈希前缀（如 mP3x-q_sidebarCol），只认结尾这一段
   function clsSuffix(n, suffix) {
@@ -592,6 +612,29 @@ var bubbleBusyTimer = 0
       })
     }
 
+    // v1.8.62 性能：一次遍历同时判「左抽屉 / 右抽屉 / 横屏常驻左栏 / 起手在谁的地盘上」，
+    // 原来按 subs 要跑 3~6 趟整树（findEl 每趟都从 body 开始，找不到再扫 documentElement）。
+    function surveySide(target) {
+      var out = { left: false, right: false, inLeft: false, inRight: false }
+      eachUp(target, function (n) {
+        if (isLeftDrawer(n)) out.left = true
+        if (isRightDrawer(n)) out.right = true
+        if (clsSuffix(n, 'sidebarCol') && colVisible(n)) out.left = true
+        if (clsSuffix(n, 'sidebarCol')) out.inLeft = true
+        if (attrOf(n, 'data-sidebar-right-panel') !== null) out.inRight = true
+        return false
+      })
+      if (!out.left) {
+        var col = findLeftCol()
+        if (col && colVisible(col)) out.left = true
+      }
+      if (!out.right) {
+        var rp = findEl(isRightDrawer)
+        if (rp) out.right = true
+      }
+      return out
+    }
+
     function begin(target, x, y) {
       if (drag || !target) return
       // 我们自己的弹窗：只有标题条 / 页签条是把手，其他位置留给自己滚动
@@ -615,20 +658,21 @@ var bubbleBusyTimer = 0
       var w = vw()
       var edge = hotEdge()
       var atEdge = x <= edge || x >= w - edge
-      // 当前开着的栏
-      var leftOpen = leftOpenNow()
-      var rightOpen = !!findEl(isRightDrawer)
+      // 当前开着哪扇（一次遍历）
+      var side = surveySide(target)
       var kind = null
-      if (leftOpen && rightOpen) {
+      if (side.left && side.right) {
         // 两边都开着：谁的地盘关谁，空白（遮罩）处先关右面板（它盖在最上层）
-        kind = inLeft(target) ? 'left' : 'right'
-      } else if (leftOpen) {
+        kind = side.inLeft && !side.inRight ? 'left' : 'right'
+        if (side.inLeft && side.inRight) kind = 'right'
+      } else if (side.left) {
         kind = 'left'
-      } else if (rightOpen) {
+      } else if (side.right) {
         kind = 'right'
       } else {
         if (atEdge) return
         kind = 'hot'
+        // 全关时才查横滑容器：这时「横向占优」还没确定，交给 step() 定轴后再查更省
       }
       drag = { kind: kind, el: null, x0: x, y0: y, axis: '', dx: 0, dy: 0 }
     }
@@ -658,6 +702,7 @@ var bubbleBusyTimer = 0
         }
       }
       // 轴锁定之后才拦默认行为：早点拦会连正常滚动一起吃掉
+      if (typeof window.__dshMyPhoneStrictMove === 'function') window.__dshMyPhoneStrictMove()
       if (ev && ev.cancelable && ev.preventDefault) {
         try {
           ev.preventDefault()
@@ -678,6 +723,13 @@ var bubbleBusyTimer = 0
     function stop() {
       var d = drag
       drag = null
+      if (typeof window.__dshMyPhoneRelaxMove === 'function') window.__dshMyPhoneRelaxMove()
+      // 滑动开关抽屉后立刻同步球的显隐（不等下一轮轮询）
+      if (typeof window.__dshMyPhoneSyncBallHidden === 'function') {
+        setTimeout(function () {
+          window.__dshMyPhoneSyncBallHidden()
+        }, 60)
+      }
       if (!d || d.kind === 'blocked') return
       if (d.kind === 'sheet') {
         var el = d.el
@@ -776,10 +828,41 @@ var bubbleBusyTimer = 0
     document.addEventListener('pointermove', onMove, true)
     document.addEventListener('pointerup', onUp, true)
     document.addEventListener('pointercancel', onUp, true)
-    // touchmove 必须 passive:false，否则 preventDefault 无效、跟手会被浏览器抢走
+    // v1.8.62 性能：touchmove 长期挂 passive:false 会让浏览器不敢走异步滚动的快路径
+    // （平时打字、滚动都被这个文档级捕获监听拖慢）。改成默认 passive，只有确定要接管
+    // （轴锁成横向 / 拖弹窗）时，到 step() 里把旧监听摘掉、以 passive:false 重挂一次。
+    var strictMove = false
+    function wantStrictMove() {
+      if (strictMove) return
+      strictMove = true
+      try {
+        document.removeEventListener('touchmove', onTouchMove, { capture: true })
+      } catch (e) {
+        document.removeEventListener('touchmove', onTouchMove, true)
+      }
+      try {
+        document.addEventListener('touchmove', onTouchMove, { capture: true, passive: false })
+      } catch (e) {
+        document.addEventListener('touchmove', onTouchMove, true)
+      }
+    }
+    function relaxMove() {
+      if (!strictMove) return
+      strictMove = false
+      try {
+        document.removeEventListener('touchmove', onTouchMove, { capture: true })
+      } catch (e) {
+        document.removeEventListener('touchmove', onTouchMove, true)
+      }
+      try {
+        document.addEventListener('touchmove', onTouchMove, { capture: true, passive: true })
+      } catch (e) {
+        document.addEventListener('touchmove', onTouchMove, true)
+      }
+    }
     try {
       document.addEventListener('touchstart', onTouchStart, { capture: true, passive: true })
-      document.addEventListener('touchmove', onTouchMove, { capture: true, passive: false })
+      document.addEventListener('touchmove', onTouchMove, { capture: true, passive: true })
       document.addEventListener('touchend', onTouchEnd, { capture: true, passive: true })
       document.addEventListener('touchcancel', onTouchEnd, { capture: true, passive: true })
     } catch (e) {
@@ -788,7 +871,61 @@ var bubbleBusyTimer = 0
       document.addEventListener('touchend', onTouchEnd, true)
       document.addEventListener('touchcancel', onTouchEnd, true)
     }
+    window.__dshMyPhoneStrictMove = wantStrictMove
+    window.__dshMyPhoneRelaxMove = relaxMove
+
+    // v1.8.62：抽屉只能由宿主的按钮打开，我们看不到 React 状态，
+    // 所以在「点完之后」查两次（宿主过渡 0.3s，太早读到的还是旧宽度）。
+    var bhT1 = null
+    var bhT2 = null
+    function bhAfterClick() {
+      if (typeof window.__dshMyPhoneSyncBallHidden !== 'function') return
+      clearTimeout(bhT1)
+      clearTimeout(bhT2)
+      bhT1 = setTimeout(function () {
+        window.__dshMyPhoneSyncBallHidden()
+      }, 80)
+      bhT2 = setTimeout(function () {
+        window.__dshMyPhoneSyncBallHidden()
+      }, 340)
+    }
+    try {
+      document.addEventListener('click', bhAfterClick, { capture: true, passive: true })
+    } catch (e) {
+      document.addEventListener('click', bhAfterClick, true)
+    }
+    window.__dshMyPhoneSyncBallHiddenNow = bhAfterClick
   }
+
+  // v1.8.62：左右抽屉一开就把球让开 —— 它悬在最上层，正好盖住抽屉里的按钮。
+  // 判据跟手势那套完全一致（竖屏看抽屉、横屏看那片 280px 常驻左栏、右边看右面板），
+  // 所以横屏也一样生效。抽屉由宿主自己的按钮打开，我们只能靠轮询时顺手检查。
+  var ballHidden = false
+  function syncBallHidden() {
+    if (!el) return
+    var hide = false
+    try {
+      hide =
+        !!leftOpenNow() ||
+        !!findEl(isRightDrawer) ||
+        (panel && panel.isOpen && panel.isOpen())
+    } catch (e) {
+      hide = false
+    }
+    if (hide === ballHidden) return
+    ballHidden = hide
+    try {
+      if (hide) {
+        el.classList.add('dmp-w-away')
+        if (bubble) hideBubble()
+      } else {
+        el.classList.remove('dmp-w-away')
+      }
+    } catch (e) {
+      /* 忽略 */
+    }
+  }
+  window.__dshMyPhoneSyncBallHidden = syncBallHidden
 
   function clamp01(n) {
     return Math.min(1, Math.max(0, n))
@@ -1798,6 +1935,13 @@ var bubbleBusyTimer = 0
   }
 
   function paint() {
+    // v1.8.62：每次快照刷新顺手把「抽屉开着没」核对一遍（6 秒一次，成本可忽略），
+    // 否则用户从宿主别处打开抽屉时球不会让开。
+    try {
+      syncBallHidden()
+    } catch (e) {
+      /* 忽略 */
+    }
     // v1.8.32：手机端「logo 比连上桌面还早」的修法 —— 球一开始透明，等第一帧快照
     // （本地 data 或手机只读 remote）到了再显形。启动时 boot() 里有 2.5 秒兜底，
     // 万一快照一直拿不到（凭据失效等），球照样会亮，不会让人连「重新扫码」都点不到。
@@ -2135,16 +2279,49 @@ var bubbleBusyTimer = 0
     // v1.8.56：软键盘 / 浏览器工具栏伸缩时只有 visualViewport 会动，球和气泡要跟着重算，
     // 否则键盘把球盖住、气泡和球错位（手机上最常见的就是「点不到球」）。
     // v1.8.57：顺便把可用高度写进 --dmp-vv-h，弹窗的最大高度跟着让位。
+    // v1.8.62 性能：键盘每一帧上滑都会触发 visualViewport.resize，原来每帧都跑
+    // syncViewportVar + applyPos + placeBubble，而 placeBubble 里有 offsetWidth /
+    // getBoundingClientRect 两次强制同步布局 —— 输入框一聚焦就是十几帧「读布局→改样式」。
+    // 现在：① 用 rAF 合并到一帧一次；② 高度变化小于 8px 的抖动直接跳过；
+    // ③ 只有弹窗真开着时才需要重算气泡位置。
     try {
       if (window.visualViewport) {
-        window.visualViewport.addEventListener('resize', function () {
+        var vvLastH = 0
+        var vvQueued = false
+        var vvApply = function () {
+          vvQueued = false
+          var h = 0
+          try {
+            h = Math.round(Number(window.visualViewport.height) || 0)
+          } catch (e) {
+            h = 0
+          }
+          if (!h) return
+          var moved = Math.abs(h - vvLastH)
+          vvLastH = h
           syncViewportVar()
+          if (moved < 8) return
           applyPos()
-          placeBubble()
-        })
-        window.visualViewport.addEventListener('scroll', function () {
-          placeBubble()
-        })
+          if (panel && panel.isOpen && panel.isOpen()) placeBubble()
+        }
+        var vvSchedule = function () {
+          if (vvQueued) return
+          vvQueued = true
+          try {
+            if (window.requestAnimationFrame) window.requestAnimationFrame(vvApply)
+            else setTimeout(vvApply, 16)
+          } catch (e) {
+            setTimeout(vvApply, 16)
+          }
+        }
+        try {
+          vvLastH = Math.round(Number(window.visualViewport.height) || 0)
+        } catch (e) {
+          vvLastH = 0
+        }
+        window.visualViewport.addEventListener('resize', vvSchedule)
+        window.visualViewport.addEventListener('scroll', vvSchedule)
+        window.__dshMyPhoneVvApply = vvApply
       }
     } catch (e) {
       /* 旧的浏览器没有 visualViewport，忽略 */
@@ -2197,6 +2374,7 @@ var bubbleBusyTimer = 0
       '#dsh-my-phone-widget{transition:transform .34s cubic-bezier(.34,1.56,.64,1),filter .18s ease,opacity .3s ease}',
       '#dsh-my-phone-widget.dmp-w-hover{transform:translateY(-8px) scale(1.06);filter:drop-shadow(0 14px 24px rgba(8,38,56,.34))}',
       '#dsh-my-phone-widget:active{transform:scale(.93);transition-duration:.12s}',
+      '#dsh-my-phone-widget.dmp-w-away{opacity:0;pointer-events:none;transform:scale(.86)}',
       '.dmp-w-bubble{position:fixed;z-index:2147483647;width:232px;padding:12px 16px 13px;border-radius:14px;',
       '  background:#ffffff;border:1px solid rgba(64,208,208,.55);box-shadow:0 14px 34px rgba(6,24,36,.24);',
       '  color:#12384a;font:12px/1.6 system-ui,-apple-system,"PingFang SC",sans-serif;text-align:left;',
