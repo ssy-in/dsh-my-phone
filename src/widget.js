@@ -225,8 +225,11 @@ var bubbleBusyTimer = 0
   // v1.8.57（第 2 条）：软键盘 / 浏览器工具栏伸缩只改 visualViewport，innerHeight 不动。
   // 把可用高度写进 :root，mobile.css 拿它算弹窗的最大高度 —— 否则键盘弹起时
   // 弹窗底部会有一截被键盘盖住，最后几行点不到。
-  // v1.8.63：`#root` 该有多高 —— 只增不减，键盘弹起时不跟着缩（否则宿主每帧重排 = 闪动）。
+  // v1.8.63：`#root` 该有多高 —— 键盘弹起时不跟着缩（否则宿主每帧重排 = 闪动），
+  // 但转屏 / 进出全屏必须按新尺寸重算（否则 #root 比可视区高，输入框跑到可见区外）。
+  // rootW 记的是上一次布局宽度，用来分辨「变高度」和「真的转屏了」。
   var rootH = 0
+  var rootW = 0
   function syncViewportVar() {
     try {
       var doc = document.documentElement
@@ -242,11 +245,14 @@ var bubbleBusyTimer = 0
       doc.style.setProperty('--dmp-vv-h', h + 'px')
       // v1.8.63：`#root` 的高度不能跟着 visualViewport 每帧走 —— 键盘弹出动画里
       // dvh / vv 高度会连变几十帧，宿主整个 React 布局跟着重排，看起来就是「闪一下、卡一下」。
-      // 这里只记住「见过的最大可用高度」并且只增不减：
-      //   竖屏正常时 = 全屏高（工具栏收起）；
-      //   键盘弹起时 vv 变小 → 不动，页面高度保持，宿主不重排（键盘只是盖在上面）。
+      // 但也不能「只增不减」：转屏 / 进出全屏时布局高度是真的变了，
+      // 记住旧的大值会让 #root 比可视区高，输入框跑到可见区外（用户：全屏恢复竖屏后输入框不见了）。
+      // 判据用 innerWidth —— 键盘弹出只改高度、不改宽度；转屏和进出全屏一定会改宽度。
       var lay = Math.round(Number(window.innerHeight) || 0)
-      if (lay > 0 && lay > rootH) {
+      var wid = Math.round(Number(window.innerWidth) || 0)
+      var rotated = wid > 0 && (rootW === 0 || Math.abs(wid - rootW) > 60)
+      if (lay > 0 && (rotated || lay > rootH)) {
+        rootW = wid || rootW
         rootH = lay
         doc.style.setProperty('--dmp-root-h', rootH + 'px')
       }

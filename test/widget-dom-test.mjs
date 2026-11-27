@@ -2343,6 +2343,11 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
     hasVv ? String(typeof window.__dshMyPhoneVvApply) : 'no visualViewport'
   )
   check('29 暴露了抽屉开合后同步悬浮球的入口', typeof window.__dshMyPhoneSyncBallHidden === 'function', typeof window.__dshMyPhoneSyncBallHidden)
+  check(
+    '29 暴露了「按已知开合结论同步悬浮球」的入口（手势直接复用这份判断）',
+    typeof window.__dshMyPhoneSyncBallHiddenBy === 'function',
+    typeof window.__dshMyPhoneSyncBallHiddenBy
+  )
 }
 
 console.log(`\n${pass}/${total} 通过`)
