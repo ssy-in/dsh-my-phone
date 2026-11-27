@@ -1296,6 +1296,29 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
     threw = String(e && e.message)
   }
   check('没有全屏/方向锁 API 的环境里点了也不报错', threw === '', threw || 'ok')
+  // v1.8.59：微信 XWEB 里 requestFullscreen 常常 reject，得回落到 webkit 前缀
+  // 或换元素再试；全都不行就弹提示，而不是静默什么都不发生。
+  let fallbackHit = ''
+  const origDe = document.documentElement
+  const origBody = document.body
+  const keepFull = { de: origDe.requestFullscreen, deW: origDe.webkitRequestFullscreen }
+  try {
+    origDe.requestFullscreen = () => Promise.reject(new Error('not allowed'))
+    origDe.webkitRequestFullscreen = undefined
+    origBody.webkitRequestFullscreen = function () {
+      fallbackHit = 'body'
+      return Promise.resolve()
+    }
+    if (land) land.dispatch('click')
+  } catch (e) {
+    fallbackHit = 'throw:' + String(e && e.message)
+  }
+  await tick()
+  await tick()
+  check('标准全屏被拒时回落到 body + webkit 前缀', fallbackHit === 'body', fallbackHit || '(没有回落)')
+  delete origBody.webkitRequestFullscreen
+  origDe.requestFullscreen = keepFull.de
+  origDe.webkitRequestFullscreen = keepFull.deW
   if (panelEl) panelEl.style.display = 'none'
 }
 
@@ -1786,32 +1809,19 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
   const beforeL = leftClicks
   dragL(100)
   check('23 左侧抽屉往右拖不收（方向反了）', leftClicks === beforeL, `还是 ${leftClicks} 次`)
-  // 5b) 收起后不能「闪一下开到最大」：清 inline transform 必须等宿主状态落地。
-  //    宿主的收起过渡是 0.3s；我们写死了 inline 收起位，清早了元素会立刻回到
-  //    CSS 的 translateX(0)（完整打开），再被宿主滑走 —— 就是「闪到最大再缩回边上」。
+  // 5b) v1.8.59：宿主抽屉改成「过阈值就点它的开关」，不再写内联 transform，
+  //     所以「清早了闪一下」这一整类问题从根上没了。这里只确认两件事：
+  //     过阈值真的点了收起键、没过阈值不点。
+  const before5b = leftClicks
+  dragL(-40)
+  check('23 没过 72px 阈值时不动抽屉', leftClicks === before5b, `还是 ${leftClicks} 次`)
   dragL(-100)
-  check('23 松手后内联位移先停在收起位（不等宿主）', String(fakeLeft.style.transform || '').indexOf('translateX') >= 0, String(fakeLeft.style.transform || '(空)'))
-  // 宿主还没把收起状态渲染上去（没有 data-sidebar-collapsed），内联不能清
-  runTimers('timeout')
-  runTimers('timeout')
-  check('23 宿主状态未落地时内联位移不能被清掉', String(fakeLeft.style.transform || '').indexOf('translateX') >= 0, String(fakeLeft.style.transform || '(空)'))
-  // 宿主落地：帧上打 data-sidebar-collapsed。
-  // 注意先把 fakeLeft 从 body 摘下来再挂进 frame —— 假 DOM 的 appendChild 不会
-  // 自动从旧父节点摘，留着会变成「body 里还挂着一个 role=dialog 的抽屉」，
-  // 后面 25 组的 anyOpen() 就恒为 true、热区全部失效。
+  check('23 过阈值后点了抽屉自己的收起键（不跟手、不写内联位移）',
+    leftClicks === before5b + 1 && String(fakeLeft.style.transform || '') === '',
+    `点了 ${leftClicks} 次 / transform=${fakeLeft.style.transform || '(空)'}`)
+  // 假 DOM 的 appendChild 不从旧父节点摘，这里必须真的 remove，
+  // 否则 body 里残留一个 role=dialog 的假抽屉，后面热区用例全会被判成「有抽屉开着」。
   fakeLeft.remove()
-  const frame = mkEl('div')
-  frame.setAttribute('data-sidebar-collapsed', '')
-  document.body.appendChild(frame)
-  frame.appendChild(fakeLeft)
-  for (let i = 0; i < 12; i += 1) {
-    runTimers('timeout')
-    await tick()
-  }
-  check('23 宿主落地并走完过渡后内联位移被清掉', String(fakeLeft.style.transform || '') === '', String(fakeLeft.style.transform || '(空)'))
-  // 假 DOM 的 appendChild 不做「从旧父节点摘下来」，所以要两边都摘，
-  // 否则这个 role=dialog 的假抽屉会一直挂着，后面 25 组 anyOpen() 恒为 true。
-  frame.remove()
 
     // 6) 宿主右侧面板向右拖 100px → 点它的收起键
   let rightClicks = 0

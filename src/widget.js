@@ -455,26 +455,10 @@ var bubbleBusyTimer = 0
       }
     })
   }
-  function raf(fn) {
-    try {
-      if (window.requestAnimationFrame) window.requestAnimationFrame(fn)
-      else setTimeout(fn, 16)
-    } catch (e) {
-      setTimeout(fn, 16)
-    }
-  }
   // 构建工具给宿主的类名加了哈希前缀（如 mP3x-q_sidebarCol），只认结尾这一段
   function clsSuffix(n, suffix) {
     var c = ' ' + String((n && n.className) || '') + ' '
     return c.indexOf('_' + suffix + ' ') >= 0
-  }
-  function rectW(n) {
-    try {
-      var r = n.getBoundingClientRect ? n.getBoundingClientRect() : null
-      return r && r.width ? Number(r.width) : 0
-    } catch (e) {
-      return 0
-    }
   }
   // 竖屏的抽屉收起时是 `translate(-100%)`：宽度还是 280，但整块在屏幕左边之外。
   // 所以「开着」必须同时看宽度和左边界，只看宽度会把竖屏的收起态误判成开着
@@ -490,25 +474,13 @@ var bubbleBusyTimer = 0
   }
   // 横屏（宽度 > 768）时宿主不把左栏当抽屉，它只是一个普通网格列：
   // 收起 = 56px 窄条、展开 = 280px。所以「开着」只能靠当前宽度 + 左边界判断。
-  function leftColOpen(n) {
-    return clsSuffix(n, 'sidebarCol') && colVisible(n)
-  }
   function findLeftCol() {
     var col = findEl(function (n) { return clsSuffix(n, 'sidebarCol') })
     return col && colVisible(col) ? col : null
   }
-  function anyOpen() {
-    if (panel && panel.isOpen && panel.isOpen()) return true
-    if (findEl(isLeftDrawer)) return true
-    if (findEl(isRightDrawer)) return true
-    return !!findLeftCol()
-  }
-  // 热区划出抽屉时，只对「当前还关着」的那一侧动手。
-  // 竖屏：左栏是抽屉，收起时整块滑出屏幕外 → leftDrawerNow() 为假。
-  // 横屏（844 > 768）：宿主不再把左栏当抽屉，它是一列实打实的 280px 侧栏 →
-  // 永远是「开着」的，此时再去 openSide('left') 等于把它收成 56px 窄条。
-  // 之前用 anyOpen() 一刀切，结果横屏下左栏恒算开着 → 热区整体失效，
-  // 就是用户报的「热区怎么坏了 / 全屏横屏怎么坏了」。
+  // 「左侧栏开着没」= 竖屏的抽屉（role=dialog）或横屏的常驻列。
+  // 竖屏：收起时整块滑出屏幕外 → 为假；横屏：它一直在 → 恒为真。
+  // 热区开合只看当前状态，所以横屏下往右划不会再「开」已经开着的左栏。
   function leftOpenNow() {
     return !!findEl(isLeftDrawer) || !!findLeftCol()
   }
@@ -531,48 +503,6 @@ var bubbleBusyTimer = 0
     var btn = host && walkEls(host, function (n) { return attrOf(n, attr) !== null })
     if (!btn) btn = findEl(function (n) { return attrOf(n, attr) !== null })
     return (btn && btn.click) ? btn : null
-  }
-  // 展开：先让宿主翻状态，再给容器一个 28px 的滑入 + 淡入，避免硬跳。
-  // 注意取元素要放在点击之前：竖屏左抽屉收起时整块被 translate(-100%) 推到屏幕外，
-  // 点开关之后 React 要等一帧才改状态，那一刻还拿不到「开着」的节点；横屏的左栏
-  // 干脆没有 role=dialog（它不是抽屉，是普通网格列），isLeftDrawer() 也认不出。
-  function openSideTarget(kind) {
-    if (kind === 'left') {
-      return findEl(function (n) { return clsSuffix(n, 'sidebarCol') }) || findEl(isLeftDrawer)
-    }
-    return findEl(isRightDrawer) || findEl(function (n) { return attrOf(n, 'data-sidebar-right-panel') !== null })
-  }
-  function openSide(kind) {
-    var el = openSideTarget(kind)
-    var btn = toggleOf(kind)
-    if (btn) btn.click()
-    if (!el || !el.style) return
-    var from = kind === 'left' ? -28 : 28
-    try {
-      el.style.transition = 'none'
-      el.style.transform = 'translateX(' + from + 'px)'
-      el.style.opacity = '0.5'
-    } catch (e) {
-      return
-    }
-    raf(function () {
-      try {
-        el.style.transition = 'transform .2s ease, opacity .2s ease'
-        el.style.transform = 'translateX(0px)'
-        el.style.opacity = '1'
-      } catch (e) {
-        /* 忽略 */
-      }
-      setTimeout(function () {
-        try {
-          el.style.transition = ''
-          el.style.transform = ''
-          el.style.opacity = ''
-        } catch (e) {
-          /* 忽略 */
-        }
-      }, 260)
-    })
   }
   function clsHas(n, name) {
     var c = ' ' + String((n && n.className) || '') + ' '
@@ -624,32 +554,110 @@ var bubbleBusyTimer = 0
     return walkEls(document.body, pred) || walkEls(document.documentElement, pred)
   }
 
+  // ---------- v1.8.59：宿主抽屉一律「滑动开关」，不做跟手 ----------
+  // 只有我们自己的底部弹窗（.dmp-card）保留往下拖的跟手，其余全部改成
+  // 「手指走够 60px 松手 → 直接调宿主的开关」，不做中途位移。
+  // 起点决定管哪一侧：从左侧栏里起手就往左划收它、从右侧面板里起手就往右划收它、
+  // 从页面内容起手则是「右划拉出左栏 / 左划拉出右面板」（内容跟着手指走）。
   function setupSwipeDismiss() {
     if (!document.addEventListener) return
     if (window.__dshMyPhoneSwipe) return
     window.__dshMyPhoneSwipe = true
     var drag = null
-    // 收尾。旧写法是「先把 transition 清空、再把 transform 清空」——那是同步的，
-    // 抽屉会瞬间弹回原位，而 React 收起要等下一帧，于是中间至少画出一帧
-    // 「完全打开的抽屉」→ 用户看到的「闪回原来宽度然后再关闭」。
-    // 现在一律：先把内联终态写成与宿主收起后完全相同的位置，等动画跑完再清内联。
-    function finish(commit) {
-      var d = drag
-      drag = null
-      if (!d) return
-      var el = d.el
-      function clear() {
+
+    // 起手点在横屏那片常驻侧栏里？（横屏宽 > 768 时宿主不把它当抽屉，没有
+    // role=dialog，只能按「类名结尾 sidebarCol + 当前可见宽度 > 120」认）
+    function inLeftCol(target) {
+      return !!eachUp(target, function (n) {
+        return clsSuffix(n, 'sidebarCol') && colVisible(n)
+      })
+    }
+    function clickToggle(kind) {
+      var btn = toggleOf(kind)
+      if (btn) btn.click()
+    }
+
+    function begin(target, x, y) {
+      if (drag || !target) return
+      // 我们自己的弹窗：标题条 / 页签条当把手，只有它跟手
+      if (panel && panel.isOpen && panel.isOpen()) {
+        var grip = eachUp(target, function (n) {
+          return clsHas(n, 'dmp-head') || clsHas(n, 'dmp-tabs')
+        })
+        var card = grip && eachUp(target, function (n) { return clsHas(n, 'dmp-card') })
+        if (card) {
+          drag = { kind: 'sheet', el: card, x0: x, y0: y, axis: '', dx: 0, dy: 0 }
+          return
+        }
+      }
+      // 宿主侧：不在我们弹窗里的手势一律只当滑动开关
+      if (!IS_MOBILE && !window.__dshMyPhoneForceMobile) return
+      var inLeft = eachUp(target, isLeftDrawer) && 'left'
+      var inRight = !inLeft && eachUp(target, isRightDrawer) && 'right'
+      var kind = inLeft || inRight || (inLeftCol(target) && 'left')
+      if (!kind) {
+        // 内容区：两侧真抽屉都关着才接管（横屏常驻的左栏不算「开着」）
+        if (findEl(isLeftDrawer) || findEl(isRightDrawer)) return
+        if (inHScroller(target)) return
+        var w = vw()
+        var edge = hotEdge()
+        if (!(x > edge && x < w - edge)) return
+        kind = 'hot'
+      }
+      drag = { kind: kind, el: null, x0: x, y0: y, axis: '', dx: 0, dy: 0 }
+    }
+
+    function step(ev, x, y) {
+      if (!drag) return
+      var dx = x - drag.x0
+      var dy = y - drag.y0
+      drag.dx = dx
+      drag.dy = dy
+      if (!drag.axis) {
+        if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return
+        // 跟手的只有底部弹窗（纵向）；其余是横向开关。反轴让位给滚动。
+        if (drag.kind === 'sheet') {
+          if (Math.abs(dy) < Math.abs(dx)) {
+            drag = null
+            return
+          }
+          drag.axis = 'y'
+        } else {
+          // 从内容区起手误触成本高，要求横向 1.6 倍占优才接管
+          var need = drag.kind === 'hot' ? 1.6 : 1
+          if (Math.abs(dx) < Math.abs(dy) * need) {
+            drag = null
+            return
+          }
+          drag.axis = 'x'
+        }
+      }
+      // 轴锁定之后才拦默认行为：早点拦会连正常滚动一起吃掉
+      if (ev && ev.cancelable && ev.preventDefault) {
         try {
-          el.style.transition = ''
-          el.style.transform = ''
-          el.style.opacity = ''
+          ev.preventDefault()
         } catch (e) {
           /* 忽略 */
         }
       }
-      if (!commit) {
-        // 回弹：先挂上过渡，再把内联 transform 清掉 —— 浏览器会从当前位移
-        // 平滑过渡回 CSS 默认位置（0），过渡跑完再把 transition 也清掉。
+      if (drag.kind !== 'sheet') return
+      // 弹窗跟手：往下拖才动，往上拖不动（它已经贴底了）
+      try {
+        drag.el.style.transition = 'none'
+        drag.el.style.transform = 'translateY(' + Math.min(dy > 0 ? dy : 0, 400) + 'px)'
+      } catch (e) {
+        /* 忽略 */
+      }
+    }
+
+    function stop() {
+      var d = drag
+      drag = null
+      if (!d) return
+      if (d.kind === 'sheet') {
+        var el = d.el
+        var down = d.axis === 'y' && d.dy > SWIPE_MIN
+        // 先挂过渡再清位移，浏览器自己滑回原位；松手那一刻不留下「弹回」的一帧
         try {
           el.style.transition = 'transform .18s ease'
           el.style.transform = ''
@@ -663,254 +671,24 @@ var bubbleBusyTimer = 0
             /* 忽略 */
           }
         }, 220)
+        if (down && panel && panel.close) panel.close()
         return
       }
-      if (d.kind === 'sheet') {
-        // 先藏起来再清内联，顺序反了会在「卡片弹回原位」和「display:none」之间
-        // 留下可见的一帧 —— 同一个动作在抽屉上就是用户说的「闪一下」。
-        if (panel && panel.close) panel.close()
-        clear()
-        return
-      }
-      var btn = toggleOf(d.kind)
-      if (!btn) {
-        clear()
-        return
-      }
-      // 关键：往宿主收起后的位置继续滑（左 -100%、右 +100%），再点它自己的收起键。
-      try {
-        el.style.transition = 'transform .22s ease'
-        el.style.transform = d.kind === 'left' ? 'translateX(-100%)' : 'translateX(100%)'
-      } catch (e) {
-        /* 忽略 */
-      }
-      btn.click()
-      waitClear(el, d.kind)
-    }
-
-    // 宿主的收起状态是不是「已经真的落地了」。
-    // 这是「闪一下开到最大」的真正开关：我们写死了 inline transform = 收起后的位置，
-    // 清掉它的时候如果 React 还没把收起状态渲染上去，元素就会立刻回到 CSS 的
-    // translateX(0)（= 完整打开），接着宿主再补一段它自己的 0.3s 收起动画 ——
-    // 肉眼就是「闪到最大、再缩回边上」。所以必须等宿主状态落地才清。
-    function hostClosed(el, kind) {
-      try {
-        if (window.getComputedStyle) {
-          var cs = window.getComputedStyle(el)
-          if (cs && String(cs.visibility || '') === 'hidden') return true
-        }
-        if (kind === 'right') return attrOf(el, 'data-sidebar-right-open') === null
-        var frame = eachUp(el, function (n) {
-          return attrOf(n, 'data-sidebar-collapsed') !== null
-        })
-        return !!frame
-      } catch (e) {
-        return false
+      if (d.axis !== 'x') return
+      if (d.kind === 'left') {
+        if (d.dx <= -OPEN_MIN) clickToggle('left')
+      } else if (d.kind === 'right') {
+        if (d.dx >= OPEN_MIN) clickToggle('right')
+      } else if (d.dx >= OPEN_MIN) {
+        if (!leftOpenNow()) clickToggle('left')
+      } else if (d.dx <= -OPEN_MIN) {
+        clickToggle('right')
       }
     }
 
-    function waitClear(el, kind) {
-      var done = false
-      var tries = 0
-      function fin() {
-        if (done) return
-        done = true
-        try {
-          el.style.transition = ''
-          el.style.transform = ''
-          el.style.opacity = ''
-        } catch (e) {
-          /* 忽略 */
-        }
-      }
-      // 轮询不用 requestAnimationFrame：这里只需要「状态大概落地了」，50ms 一档足够，
-      // 而且 setTimeout 在测试里是可控的（raf 被同步化后会变成死递归）。
-      function tick() {
-        if (done) return
-        tries += 1
-        if (hostClosed(el, kind)) {
-          // 宿主收起过渡是 --ds-transition-duration-slow（0.3s）。状态落地后
-          // 再让它走完这段，清掉 inline 时才不会看到「回弹到打开位」的那一帧。
-          setTimeout(fin, 340)
-          return
-        }
-        if (tries > 14) {
-          fin()
-          return
-        }
-        setTimeout(tick, 50)
-      }
-      setTimeout(tick, 50)
-    }
-
-    // 真正认手势的只有这里：pointer 与 touch 两套事件共用 begin/step/stop。
-    // 为什么要两套：手机上宿主的抽屉/停靠区里有 touchmove + preventDefault（防回弹、
-    // 防下拉刷新），浏览器会把我们的 pointermove 降级成 pointercancel，结果「手指动了
-    // 抽屉不动」。触屏一律走 touch 事件，鼠标走 pointer 事件，互不打架。
+    // ---- 鼠标 / 触控笔（触屏走下面那套 touch 事件，避免同一次手势被处理两遍）----
     var viaTouch = false
-
-    function begin(target, x, y) {
-      if (drag) return
-      if (!target) return
-      var kind = ''
-      var el = null
-      if (panel && panel.isOpen && panel.isOpen()) {
-        // 整条卡片的「把手区」= 标题条 + 页签条。用户反馈「连接的弹窗也要能直接往下滑」，
-        // 意思是别只有一条窄窄的标题栏能拖，页签那一排也该算。
-        var grip = eachUp(target, function (n) {
-          return clsHas(n, 'dmp-head') || clsHas(n, 'dmp-tabs')
-        })
-        if (grip) {
-          kind = 'sheet'
-          el = eachUp(target, function (n) { return clsHas(n, 'dmp-card') })
-        }
-      }
-      if (!kind) {
-        var left = eachUp(target, isLeftDrawer)
-        if (left) {
-          kind = 'left'
-          el = left
-        } else {
-          var right = eachUp(target, isRightDrawer)
-          if (right) {
-            kind = 'right'
-            el = right
-          }
-        }
-      }
-      if (!kind && eachUp(target, leftColOpen)) {
-        // 横屏的左栏：宿主没把它当抽屉（844 > 768），它是普通网格列。
-        // 它的「收起」是变 56px 窄条，展开是 280px，跟手只改列宽、不好看，所以：
-        // 只在往左拖的时候记一个手势，过阈值就交给 toggleOf('left')。
-        kind = 'leftcol'
-      }
-      if (!kind) {
-        // 全关状态 + 中间热区：右划开左栏、左划开右面板。不做跟手。
-        // 只在手机端生效 —— 桌面上用鼠标从页面中间拖是「选中/拖拽」，不该弹抽屉。
-        if (!IS_MOBILE && !window.__dshMyPhoneForceMobile) return
-        // 面板/抽屉开着时它本来就盖住大半屏，热区不该抢它的手势。
-        // 注意这里只数「真的抽屉」，不数横屏常驻的左栏列 —— 横屏那片 280px
-        // 侧栏一直在，把它算成「开着」会让热区在横屏下永远失效。
-        if (panel && panel.isOpen && panel.isOpen()) return
-        if (findEl(isLeftDrawer) || findEl(isRightDrawer)) return
-        if (inHScroller(target)) return
-        var vw0 = vw()
-        var edge0 = hotEdge()
-        if (x > edge0 && x < vw0 - edge0) {
-          drag = { kind: 'hot', el: null, x0: x, y0: y, axis: '', dx: 0, dy: 0 }
-          return
-        }
-        return
-      }
-      drag = {
-        kind: kind,
-        el: el,
-        x0: x,
-        y0: y,
-        axis: '',
-        dx: 0,
-        dy: 0,
-      }
-    }
-
-    function step(ev, x, y) {
-      if (!drag) return
-      var dx = x - drag.x0
-      var dy = y - drag.y0
-      drag.dx = dx
-      drag.dy = dy
-      if (!drag.axis) {
-        if (Math.abs(dy) < 8 && Math.abs(dx) < 8) return
-        // 底部抽屉是纵向的；左右抽屉是横向的。反轴直接放弃，别抢滚动。
-        if (drag.kind === 'sheet') {
-          if (Math.abs(dy) < Math.abs(dx)) {
-            drag = null
-            return
-          }
-          drag.axis = 'y'
-        } else if (drag.kind === 'hot' || drag.kind === 'leftcol') {
-          // 热区/横屏左栏是从「页面内容」起手的，误触成本比在抽屉上高得多，
-          // 所以要求横向明显占优（1.6 倍）才接管，否则让位给滚动。
-          if (Math.abs(dx) < Math.abs(dy) * 1.6) {
-            drag = null
-            return
-          }
-          drag.axis = 'x'
-        } else {
-          if (Math.abs(dx) < Math.abs(dy)) {
-            drag = null
-            return
-          }
-          drag.axis = 'x'
-        }
-      }
-      // 轴锁定之后才拦默认行为：早点拦会连「正常滚动」一起吃掉。
-      if (viaTouch && ev && ev.cancelable && ev.preventDefault) {
-        try {
-          ev.preventDefault()
-        } catch (e) {
-          /* 忽略 */
-        }
-      }
-      var v = drag.axis === 'y' ? dy : dx
-      if (drag.kind === 'hot' || drag.kind === 'leftcol') {
-        // 只判手势，不做跟手：没东西可跟（左栏跟手等于每帧改列宽，整页重排会卡）
-        return
-      }
-      try {
-        drag.el.style.transition = 'none'
-        if (drag.axis === 'y') {
-          // 往下拖才跟手；往上拖不动（抽屉已经贴底了）
-          drag.el.style.transform = 'translateY(' + Math.min(v > 0 ? v : 0, 400) + 'px)'
-        } else if (drag.kind === 'left') {
-          // 左侧抽屉：往左拖（负值）才跟手
-          drag.el.style.transform = 'translateX(' + Math.max(v < 0 ? v : 0, -400) + 'px)'
-        } else {
-          // 右侧抽屉：往右拖（正值）才跟手 —— 也就是「拖回右边去」
-          drag.el.style.transform = 'translateX(' + Math.min(v > 0 ? v : 0, 400) + 'px)'
-        }
-      } catch (e) {
-        /* 忽略 */
-      }
-    }
-
-    function stop() {
-      if (!drag) return
-      var axis = drag.axis
-      var v = axis === 'y' ? drag.dy : drag.dx
-      if (drag.kind === 'hot') {
-        drag = null
-        if (axis !== 'x') return
-        // 内容跟着手指走：往右划 → 左边那块被「拉开」→ 开左栏；
-        // 往左划 → 右边那块被拉开 → 开右侧面板。
-        // 只看要开的那一侧关没关：横屏左栏常驻开着，那就不该再「开」它。
-        if (v > OPEN_MIN) {
-          if (!leftOpenNow()) openSide('left')
-        } else if (v < -OPEN_MIN) {
-          if (!rightOpenNow()) openSide('right')
-        }
-        return
-      }
-      if (drag.kind === 'leftcol') {
-        drag = null
-        if (axis !== 'x') return
-        // 横屏左栏往左拉、过阈值就收成 56px 窄条
-        if (v < -OPEN_MIN) {
-          var lbtn = toggleOf('left')
-          if (lbtn) lbtn.click()
-        }
-        return
-      }
-      var commit = false
-      if (axis === 'y') commit = v > SWIPE_MIN
-      else if (drag.kind === 'left') commit = v < -SWIPE_MIN
-      else commit = v > SWIPE_MIN
-      finish(commit)
-    }
-
-    // ---- 鼠标 / 触控笔 ----
     function onDown(ev) {
-      // 触屏交给下面的 touch 分支，避免同一次手势被处理两遍
       if (ev && ev.pointerType === 'touch') return
       if (!ev || !ev.target) return
       viaTouch = false
@@ -926,25 +704,22 @@ var bubbleBusyTimer = 0
     }
 
     // ---- 触屏 ----
-    function t0(ev) {
+    function firstTouch(ev) {
       var t = ev && ((ev.touches && ev.touches[0]) || (ev.changedTouches && ev.changedTouches[0]))
       if (!t || !ev.target) return null
       return { t: t, target: ev.target }
     }
     function onTouchStart(ev) {
-      var p = t0(ev)
-      if (!p) return
-      if (drag) return
+      var p = firstTouch(ev)
+      if (!p || drag) return
       // 双指（缩放图片 / 双指滚动）一律不接管
-      var n = (ev && ev.touches) ? Number(ev.touches.length) : 1
-      if (n > 1) return
+      if (ev.touches && Number(ev.touches.length) > 1) return
       viaTouch = true
       begin(p.target, Number(p.t.clientX || 0), Number(p.t.clientY || 0))
     }
     function onTouchMove(ev) {
-      var n = (ev && ev.touches) ? Number(ev.touches.length) : 1
-      if (n > 1) {
-        // 中途变成双指：立刻放弃这一次手势，别让抽屉停在半开
+      if (ev.touches && Number(ev.touches.length) > 1) {
+        // 中途变成双指就放弃这一次，别让弹窗停在半开
         if (drag && drag.el && drag.el.style) {
           try {
             drag.el.style.transition = ''
@@ -956,7 +731,7 @@ var bubbleBusyTimer = 0
         drag = null
         return
       }
-      var p = t0(ev)
+      var p = firstTouch(ev)
       if (!p) return
       step(ev, Number(p.t.clientX || 0), Number(p.t.clientY || 0))
     }
@@ -970,19 +745,17 @@ var bubbleBusyTimer = 0
     document.addEventListener('pointermove', onMove, true)
     document.addEventListener('pointerup', onUp, true)
     document.addEventListener('pointercancel', onUp, true)
-    if (window.addEventListener) {
-      // touchmove 必须 passive:false，否则 preventDefault 无效、手势仍被浏览器拿走
-      try {
-        document.addEventListener('touchstart', onTouchStart, { capture: true, passive: true })
-        document.addEventListener('touchmove', onTouchMove, { capture: true, passive: false })
-        document.addEventListener('touchend', onTouchEnd, { capture: true, passive: true })
-        document.addEventListener('touchcancel', onTouchEnd, { capture: true, passive: true })
-      } catch (e) {
-        document.addEventListener('touchstart', onTouchStart, true)
-        document.addEventListener('touchmove', onTouchMove, true)
-        document.addEventListener('touchend', onTouchEnd, true)
-        document.addEventListener('touchcancel', onTouchEnd, true)
-      }
+    // touchmove 必须 passive:false，否则 preventDefault 无效、跟手会被浏览器抢走
+    try {
+      document.addEventListener('touchstart', onTouchStart, { capture: true, passive: true })
+      document.addEventListener('touchmove', onTouchMove, { capture: true, passive: false })
+      document.addEventListener('touchend', onTouchEnd, { capture: true, passive: true })
+      document.addEventListener('touchcancel', onTouchEnd, { capture: true, passive: true })
+    } catch (e) {
+      document.addEventListener('touchstart', onTouchStart, true)
+      document.addEventListener('touchmove', onTouchMove, true)
+      document.addEventListener('touchend', onTouchEnd, true)
+      document.addEventListener('touchcancel', onTouchEnd, true)
     }
   }
 
@@ -2956,34 +2729,64 @@ var bubbleBusyTimer = 0
         if (typeof screen === 'undefined' || !screen) return null
         return screen.orientation || screen.webkitOrientation || screen.mozOrientation || null
       }
+      // 锁方向：微信 XWEB / 部分安卓浏览器直接抛 NotSupportedError，只能静默放弃。
+      // 拿不到方向锁也不影响全屏本身，所以不在这里回退。
       function lockOri(land) {
         var o = so()
-        if (!o || typeof o.lock !== 'function') return
+        if (!o || typeof o.lock !== 'function') return false
         try {
           var r = o.lock(land ? 'landscape' : 'portrait')
           if (r && typeof r.catch === 'function') r.catch(function () {})
+          return true
         } catch (e) {
-          /* 不支持就忽略 */
+          return false
+        }
+      }
+      // 全屏：微信内置浏览器（XWEB）对 requestFullscreen 的实现跟标准版不一样 ——
+      // 有这个方法、也点了，但元素是 documentElement 时它经常直接 reject。
+      // 所以依次试 documentElement → body，标准名 → webkit 前缀，任一成功就收工。
+      function fullOn(el) {
+        if (!el) return null
+        var fn = el.requestFullscreen || el.webkitRequestFullscreen || el.webkitRequestFullScreen
+        if (typeof fn !== 'function') return null
+        try {
+          return fn.call(el, { navigationUI: 'hide' })
+        } catch (e) {
+          try {
+            return fn.call(el)
+          } catch (e2) {
+            return null
+          }
         }
       }
       function goFull(land) {
-        if (fullEl() || !(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen)) {
+        if (fullEl()) {
           lockOri(land)
           return
         }
-        var de = document.documentElement
-        try {
-          var p = de.requestFullscreen ? de.requestFullscreen() : de.webkitRequestFullscreen()
-          if (p && typeof p.then === 'function') {
-            p.then(function () {
-              lockOri(land)
-            }).catch(function () {
-              lockOri(land)
-            })
-          } else {
+        var p = fullOn(document.documentElement) || fullOn(document.body)
+        if (!p) {
+          // 一个能用的全屏接口都没有（微信电脑版内置浏览器、iOS 微信都常这样）
+          showToast('这个浏览器不给全屏，请把手机横过来，或用浏览器菜单里的全屏')
+          return
+        }
+        if (p && typeof p.then === 'function') {
+          p.then(function () {
             lockOri(land)
-          }
-        } catch (e) {
+          }).catch(function () {
+            // 标准接口被拒：再试一次 webkit 前缀，通常 XWEB 吃这一套
+            var p2 = fullOn(document.body)
+            if (p2 && typeof p2.then === 'function') {
+              p2.then(function () {
+                lockOri(land)
+              }).catch(function () {
+                showToast('这个浏览器不给全屏，请把手机横过来，或用浏览器菜单里的全屏')
+              })
+            } else {
+              showToast('这个浏览器不给全屏，请把手机横过来，或用浏览器菜单里的全屏')
+            }
+          })
+        } else {
           lockOri(land)
         }
       }
@@ -2997,7 +2800,8 @@ var bubbleBusyTimer = 0
         }
         if (!fullEl()) return
         try {
-          var p = document.exitFullscreen ? document.exitFullscreen() : document.webkitExitFullscreen && document.webkitExitFullscreen()
+          var fn = document.exitFullscreen || document.webkitExitFullscreen || document.webkitCancelFullScreen
+          var p = fn && fn.call(document)
           if (p && typeof p.catch === 'function') p.catch(function () {})
         } catch (e) {
           /* 忽略 */
