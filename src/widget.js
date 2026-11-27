@@ -484,9 +484,6 @@ var bubbleBusyTimer = 0
   function leftOpenNow() {
     return !!findEl(isLeftDrawer) || !!findLeftCol()
   }
-  function rightOpenNow() {
-    return !!findEl(isRightDrawer)
-  }
   function toggleOf(kind) {
     var attr = kind === 'left' ? 'data-sidebar-toggle' : 'data-sidebar-right-toggle'
     // 收起态下宿主的抽屉容器往往没有 role/aria-modal（isLeftDrawer 认不出来），
