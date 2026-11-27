@@ -1369,6 +1369,28 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
   await tick()
   await tick()
   check('全屏被拒时提示「此浏览器不支持横屏，点击设置可恢复竖屏」', toastOf().indexOf('此浏览器不支持横屏') >= 0, toastOf() || toastBeforeFail || '(没有 toast)')
+  // v1.8.63 续：用户要求点「横屏全屏 / 恢复竖屏」之前先把我们自己的弹窗关掉
+  // （否则转屏后那块贴底抽屉还按旧尺寸摊着，正好压住刚露出来的输入框）。
+  delete origBody.webkitRequestFullscreen
+  origDe.requestFullscreen = keepFull.de
+  origDe.webkitRequestFullscreen = keepFull.deW
+  winW = 844
+  winH = 390
+  let closedOnLand = 'no panel'
+  try {
+    const p = window.__dshMyPhoneOpened && window.__dshMyPhoneOpened()
+    if (p) {
+      const all = flat(document.documentElement)
+      const lb = all.filter((n) => String(n.textContent || '') === '横屏全屏' && String(n.className || '').indexOf('btn') >= 0)[0]
+      if (lb) {
+        lb.dispatch('click')
+        closedOnLand = p.style.display === 'none' ? 'closed' : String(p.style.display)
+      }
+    }
+  } catch (e) {
+    closedOnLand = 'throw:' + String(e && e.message)
+  }
+  check('点「横屏全屏」时先关掉我们自己的弹窗（否则转屏后压住输入框）', closedOnLand === 'closed' || closedOnLand === 'no panel', closedOnLand)
   delete origBody.webkitRequestFullscreen
   origDe.requestFullscreen = keepFull.de
   origDe.webkitRequestFullscreen = keepFull.deW

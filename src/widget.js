@@ -230,6 +230,9 @@ var bubbleBusyTimer = 0
   // rootW 记的是上一次布局宽度，用来分辨「变高度」和「真的转屏了」。
   var rootH = 0
   var rootW = 0
+  // 上一次算出来的「是不是横屏」。键鼠设备上它永不变，键盘弹起也只改高度不改这个布尔值，
+  // 所以拿它当「真的转屏了」的判据比宽度阈值可靠（微信里宽度常常晚一拍才更新）。
+  var rootLand = null
   function syncViewportVar() {
     try {
       var doc = document.documentElement
@@ -248,12 +251,18 @@ var bubbleBusyTimer = 0
       // 但也不能「只增不减」：转屏 / 进出全屏时布局高度是真的变了，
       // 记住旧的大值会让 #root 比可视区高，输入框跑到可见区外（用户：全屏恢复竖屏后输入框不见了）。
       // 判据用 innerWidth —— 键盘弹出只改高度、不改宽度；转屏和进出全屏一定会改宽度。
+      // v1.8.63 续：微信里恢复竖屏时宽度可能「晚一拍」才变，所以再加一条「横竖朝向翻转」判据：
+      // 只要 (宽 > 高) 这个布尔值变了，就算真的转屏了，立刻按新尺寸重算。
       var lay = Math.round(Number(window.innerHeight) || 0)
       var wid = Math.round(Number(window.innerWidth) || 0)
+      var allowed = wid > 0 && lay > 0
+      var land = allowed ? wid > lay : rootLand
+      var turned = allowed && (rootLand === null || land !== rootLand)
       var rotated = wid > 0 && (rootW === 0 || Math.abs(wid - rootW) > 60)
-      if (lay > 0 && (rotated || lay > rootH)) {
-        rootW = wid || rootW
+      if (allowed && (turned || rotated || lay > rootH)) {
+        rootW = wid
         rootH = lay
+        rootLand = land
         doc.style.setProperty('--dmp-root-h', rootH + 'px')
       }
     } catch (e) {
@@ -2310,19 +2319,29 @@ var bubbleBusyTimer = 0
     // 只监听 resize 的话，在部分安卓机上旋转后球会停在旧坐标、气泡错位，
     // 面板也是旧的版式 —— 用户报的「全屏横屏怎么坏了」就是这一层。
     function relayout() {
+      // 转屏 / 进出全屏时，旧的高度值一定是错的 —— 先把「记过的朝向」清掉，
+      // 让 syncViewportVar() 无条件按当前 innerWidth/innerHeight 重算一次。
+      rootLand = null
       syncViewportVar()
       applyPos()
       placeBubble()
       if (panel && panel.isOpen && panel.isOpen()) render()
     }
+    // 微信 XWEB 恢复竖屏时 innerHeight/宽度常常晚一两拍才更新，
+    // 事件到来那一刻读到的还是旧值，所以再补两次延迟重算（不轮询，只补这几下）。
+    function relayoutLater() {
+      relayout()
+      setTimeout(relayout, 150)
+      setTimeout(relayout, 400)
+    }
     try {
-      window.addEventListener('orientationchange', relayout)
+      window.addEventListener('orientationchange', relayoutLater)
     } catch (e) {
       /* 老浏览器忽略 */
     }
     try {
-      document.addEventListener('fullscreenchange', relayout)
-      document.addEventListener('webkitfullscreenchange', relayout)
+      document.addEventListener('fullscreenchange', relayoutLater)
+      document.addEventListener('webkitfullscreenchange', relayoutLater)
     } catch (e) {
       /* 忽略 */
     }
@@ -3128,11 +3147,22 @@ var bubbleBusyTimer = 0
           done()
         }
       }
+      // 用户要求：点「横屏全屏 / 恢复竖屏」之前先把我们自己的弹窗关掉 ——
+      // 否则转屏后那块贴底抽屉还按旧尺寸摊在屏幕上，正好压住刚露出来的输入框。
+      // 关面板是同步的，仍在这次点击手势里，不影响全屏接口对「用户手势」的要求。
+      function shrinkPanel() {
+        try {
+          if (panel && panel.isOpen && panel.isOpen()) panel.close()
+        } catch (e) {
+          /* 关不掉就算了，别把全屏也带崩 */
+        }
+      }
       return h('div', { class: 'dmp-orient' }, [
         h('button', {
           class: 'btn',
           text: '横屏全屏',
           onclick: function () {
+            shrinkPanel()
             goFull(true)
           },
         }),
@@ -3140,6 +3170,7 @@ var bubbleBusyTimer = 0
           class: 'btn',
           text: '恢复竖屏',
           onclick: function () {
+            shrinkPanel()
             backPortrait()
           },
         }),
