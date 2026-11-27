@@ -19,10 +19,16 @@
    免得桌面把窗口拉矮到 520 以下也被当成手机。 */
 @media (max-width: 767px), (max-width: 1024px) and (max-height: 520px) {
   /* 1. 视口高度：100vh 在手机浏览器里含被工具栏/地址栏遮住的部分，dvh 才是能摸到的高度。
-     宿主自己有 `html,body,#root{height:100%}`，也排在本文件之后加载，所以要 !important。 */
+     宿主自己有 `html,body,#root{height:100%}`，也排在本文件之后加载，所以要 !important。
+
+     v1.8.63：但 **不能直接用 dvh** —— 键盘弹起/收起时 dvh 会在动画里连变几十帧，
+     宿主整个 React 布局跟着每帧重排，观感就是「闪一下、卡一下」（用户报的正是这个）。
+     widget.js 的 syncViewportVar() 会把「布局高度」写进 --dmp-root-h，
+     那个值只增不减（键盘只是盖在上面，布局高度不变），所以页面不会跟着抖。
+     取不到变量时才退回 dvh（首帧兜底）。 */
   #root {
-    height: 100dvh !important;
-    max-height: 100dvh !important;
+    height: var(--dmp-root-h, 100dvh) !important;
+    max-height: var(--dmp-root-h, 100dvh) !important;
   }
 
   html,

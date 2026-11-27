@@ -1,3 +1,16 @@
+## v1.8.63
+
+### 悬浮球改用「手势那份判断」来让位
+v1.8.62 只在点击后 80/340ms、滑动后 60ms、每轮快照里各查一次，用户在手机上还是觉得「球没让开」。现在拆成两层：`applyBallHidden(hide)` 只管写状态（同时写 `opacity` / `pointerEvents` 与 `dmp-w-away` 类，避免 `revealBall()` 之后被写回 `opacity:1` 的冲突），`syncBallHiddenBy(leftOn, rightOn)` 接收「哪扇开着」的现成结论。手势那边本来就用 `surveySide(target)` 沿祖先链一次算清左抽屉 / 右面板 / 横屏常驻左栏，现在 `begin()` 里拿到结果后**顺手就把球藏起来** —— 按下手指的那一刻就生效，不用等轮询。测试缝 `window.__dshMyPhoneSyncBallHiddenBy`。球回来时也接住 `revealed` 状态，不再被写回透明。
+
+### 键盘开合不再闪动
+根因不在我们的 JS，而在 `H:\因爱而生的鱼\dsh-my-phone\src\mobile.css` 的 `#root{height:100dvh}`：键盘弹出动画期间 `dvh` 会连变几十帧，宿主整个 React 布局跟着每帧重排。现在 `syncViewportVar()` 把「布局高度」写进 `--dmp-root-h`，且**只增不减**（键盘是盖在上面，布局高度本来就不该缩），`#root` 的高度改用 `var(--dmp-root-h, 100dvh)`。取不到变量时仍退回 `dvh` 兜底。
+
+### 返回键在微信里恢复接管
+`IS_MOBILE` 原来只认 `Android|iPhone|iPad|iPod|Mobile|HarmonyOS`，微信内置浏览器（XWEB）与部分国产浏览器的 UA 常不带这些词，于是 `setupBackGuard()` 一开头就 `return`，返回键两击确认整段失效（用户：「之前都行怎么又不行」）。现补上 `MicroMessenger|XWEB|MQQBrowser|MiuiBrowser|QQBrowser`，宁可多接管（桌面浏览器按两下返回本来也无害）。
+
+### 测试
+`test/widget-dom-test.mjs` 179 项全绿（新增 `syncBallHiddenBy` 入口断言、球回来时保持已淡入状态）。
 ## v1.8.62
 
 ### 抽屉打开时悬浮球让开

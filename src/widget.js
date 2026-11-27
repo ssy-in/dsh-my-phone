@@ -52,9 +52,17 @@
   // v1.6.1 临时开关：true = 用纯 DOM 球与纯 DOM 弹窗（v1.5.0 那套）；
   // v1.8.32：手机端球缩小 40%（用户：「手机端logo小40%」）。
   // 判定放在最前面，TILE 一改，位置锚点 / 拖拽边界 / 贴边旋转都会跟着走。
-  var IS_MOBILE = (function () {
+  // v1.8.63：微信 XWEB / 国产浏览器在「微信模拟器」里 UA 常常不带 Android/iPhone，
+    // 只认通用手机词会让返回键接管、悬浮球让位这些只管手机的逻辑整段失效
+    // （用户报「之前都行怎么又不行」）。这里补上各家内核标记，宁可多接管。
+    var IS_MOBILE = (function () {
     try {
-      if (/Android|iPhone|iPad|iPod|Mobile|HarmonyOS/i.test(String(navigator.userAgent || ''))) return true
+      if (
+        /Android|iPhone|iPad|iPod|Mobile|HarmonyOS|MicroMessenger|XWEB|MQQBrowser|MiuiBrowser|QQBrowser/i.test(
+          String(navigator.userAgent || '')
+        )
+      )
+        return true
       if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) return true
     } catch (e) {
       /* 取不到就当桌面 */
@@ -217,6 +225,8 @@ var bubbleBusyTimer = 0
   // v1.8.57（第 2 条）：软键盘 / 浏览器工具栏伸缩只改 visualViewport，innerHeight 不动。
   // 把可用高度写进 :root，mobile.css 拿它算弹窗的最大高度 —— 否则键盘弹起时
   // 弹窗底部会有一截被键盘盖住，最后几行点不到。
+  // v1.8.63：`#root` 该有多高 —— 只增不减，键盘弹起时不跟着缩（否则宿主每帧重排 = 闪动）。
+  var rootH = 0
   function syncViewportVar() {
     try {
       var doc = document.documentElement
@@ -230,6 +240,16 @@ var bubbleBusyTimer = 0
       }
       if (!h) h = Math.round(vh())
       doc.style.setProperty('--dmp-vv-h', h + 'px')
+      // v1.8.63：`#root` 的高度不能跟着 visualViewport 每帧走 —— 键盘弹出动画里
+      // dvh / vv 高度会连变几十帧，宿主整个 React 布局跟着重排，看起来就是「闪一下、卡一下」。
+      // 这里只记住「见过的最大可用高度」并且只增不减：
+      //   竖屏正常时 = 全屏高（工具栏收起）；
+      //   键盘弹起时 vv 变小 → 不动，页面高度保持，宿主不重排（键盘只是盖在上面）。
+      var lay = Math.round(Number(window.innerHeight) || 0)
+      if (lay > 0 && lay > rootH) {
+        rootH = lay
+        doc.style.setProperty('--dmp-root-h', rootH + 'px')
+      }
     } catch (e) {
       /* 写不进去就算了，CSS 里还有 100dvh 兜底 */
     }
@@ -660,6 +680,8 @@ var bubbleBusyTimer = 0
       var atEdge = x <= edge || x >= w - edge
       // 当前开着哪扇（一次遍历）
       var side = surveySide(target)
+      // 顺便把球的显隐藏掉 —— 跟手势用同一份判断，不再另跑一遍
+      syncBallHiddenBy(side.left, side.right)
       var kind = null
       if (side.left && side.right) {
         // 两边都开着：谁的地盘关谁，空白（遮罩）处先关右面板（它盖在最上层）
@@ -901,6 +923,38 @@ var bubbleBusyTimer = 0
   // 判据跟手势那套完全一致（竖屏看抽屉、横屏看那片 280px 常驻左栏、右边看右面板），
   // 所以横屏也一样生效。抽屉由宿主自己的按钮打开，我们只能靠轮询时顺手检查。
   var ballHidden = false
+  function applyBallHidden(hide) {
+    if (!el) return
+    if (hide === ballHidden) return
+    ballHidden = hide
+    try {
+      if (hide) {
+        el.style.opacity = '0'
+        el.style.pointerEvents = 'none'
+        el.classList.add('dmp-w-away')
+        if (bubble) hideBubble()
+      } else {
+        // 回来时不能一律清成 ''：revealBall 手里的「已淡入」状态要接住，
+        // 否则球在第一帧之后又被写回透明（用户：球该在的时候不在了）。
+        el.style.opacity = revealed ? '1' : ''
+        el.style.pointerEvents = ''
+        el.classList.remove('dmp-w-away')
+      }
+    } catch (e) {
+      /* 忽略 */
+    }
+  }
+  // 手势那边已经算过「哪扇开着」了，直接复用它的结论（用户要的就是这条）：
+  // 每次按下手指顺便把球藏起来，不用等 6 秒轮询。
+  function syncBallHiddenBy(leftOn, rightOn) {
+    var hide = false
+    try {
+      hide = !!leftOn || !!rightOn || (panel && panel.isOpen && panel.isOpen())
+    } catch (e) {
+      hide = false
+    }
+    applyBallHidden(hide)
+  }
   function syncBallHidden() {
     if (!el) return
     var hide = false
@@ -912,20 +966,10 @@ var bubbleBusyTimer = 0
     } catch (e) {
       hide = false
     }
-    if (hide === ballHidden) return
-    ballHidden = hide
-    try {
-      if (hide) {
-        el.classList.add('dmp-w-away')
-        if (bubble) hideBubble()
-      } else {
-        el.classList.remove('dmp-w-away')
-      }
-    } catch (e) {
-      /* 忽略 */
-    }
+    applyBallHidden(hide)
   }
   window.__dshMyPhoneSyncBallHidden = syncBallHidden
+  window.__dshMyPhoneSyncBallHiddenBy = syncBallHiddenBy
 
   function clamp01(n) {
     return Math.min(1, Math.max(0, n))
