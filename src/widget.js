@@ -2789,16 +2789,72 @@ var bubbleBusyTimer = 0
       }
       var OK_MSG = '横屏全屏成功，点击设置可恢复竖屏'
       var FAIL_MSG = '此浏览器不支持横屏，点击设置可恢复竖屏'
-      function goFull(land) {
+      // 等方向真的变过来再下结论（最多 700ms）：
+      // 微信 XWEB 全屏能进、锁却静默失败，只看「全屏成不成」会误报成功。
+      function reLock(land) {
         lockOri(land)
+        var want = land ? 'landscape' : 'portrait'
+        var done = false
+        var tm = null
+        var fin = function (ok) {
+          if (done) return
+          done = true
+          if (tm) {
+            try {
+              clearTimeout(tm)
+            } catch (e) {
+              /* 忽略 */
+            }
+            tm = null
+          }
+          showToast(ok ? OK_MSG : FAIL_MSG, 3000)
+        }
+        var isLand = function () {
+          try {
+            if (window.innerWidth && window.innerHeight) return window.innerWidth > window.innerHeight
+          } catch (e) {
+            /* 忽略 */
+          }
+          return false
+        }
+        try {
+          if (window.matchMedia) {
+            var mq = window.matchMedia('(orientation: ' + want + ')')
+            if (mq && mq.matches) {
+              fin(true)
+              return
+            }
+            if (mq && typeof mq.addEventListener === 'function') {
+              var on = function () {
+                if (mq.matches) fin(true)
+              }
+              mq.addEventListener('change', on)
+              tm = setTimeout(function () {
+                try {
+                  mq.removeEventListener('change', on)
+                } catch (e) {
+                  /* 忽略 */
+                }
+                fin(mq.matches)
+              }, 700)
+              return
+            }
+          }
+        } catch (e) {
+          /* 忽略 */
+        }
+        tm = setTimeout(function () {
+          fin(isLand())
+        }, 700)
+      }
+      function goFull(land) {
         if (fullEl()) {
-          showToast(OK_MSG, 3000)
+          reLock(land)
           return
         }
         var ok = function () {
           // 全屏进去了再补锁一次（有的内核要求先进全屏才受理）
-          lockOri(land)
-          showToast(OK_MSG, 3000)
+          reLock(land)
         }
         var fail = function () {
           showToast(FAIL_MSG, 3000)

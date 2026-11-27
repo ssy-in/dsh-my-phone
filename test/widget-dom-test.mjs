@@ -268,9 +268,25 @@ const fetchShim = (url, opts) => {
 }
 
 const storage = new Map()
+let winW = 1440
+let winH = 900
 const window = {
-  innerWidth: 1440,
-  innerHeight: 900,
+  get innerWidth() {
+    return winW
+  },
+  get innerHeight() {
+    return winH
+  },
+  // v1.8.60：横屏判定走 matchMedia（真机比 innerWidth 靠得住，且能监听变化）
+  matchMedia: (q) => ({
+    media: String(q),
+    get matches() {
+      const want = /landscape/.test(String(q))
+      return want ? winW > winH : winH > winW
+    },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }),
   localStorage: {
     getItem: (k) => (storage.has(k) ? storage.get(k) : null),
     setItem: (k, v) => storage.set(k, String(v)),
@@ -1325,10 +1341,25 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
   delete origBody.webkitRequestFullscreen
   origDe.requestFullscreen = () => Promise.resolve()
   origDe.webkitRequestFullscreen = keepFull.deW
+  winW = 844
+  winH = 390
   if (land) land.dispatch('click')
   await tick()
   await tick()
   check('全屏成功时提示「横屏全屏成功，点击设置可恢复竖屏」', toastOf().indexOf('横屏全屏成功') >= 0, toastOf() || '(没有 toast)')
+  // v1.8.61：微信里「全屏成功但没横过来」不能再报成功 → 退回竖屏尺寸、全屏依旧成功
+  winW = 390
+  winH = 844
+  origDe.requestFullscreen = () => Promise.resolve()
+  origDe.webkitRequestFullscreen = keepFull.deW
+  await tick()
+  if (land) land.dispatch('click')
+  await tick()
+  await tick()
+  runTimers('timeout') // 600~700ms 后等方向真的变过来
+  check('全屏成功但画面还是竖着时，提示「此浏览器不支持横屏」', toastOf().indexOf('此浏览器不支持横屏') >= 0, toastOf() || '(没有 toast)')
+  winW = 844
+  winH = 390
   // 反过来：全屏接口全被拒 → 失败提示
   origDe.requestFullscreen = () => Promise.reject(new Error('denied'))
   origDe.webkitRequestFullscreen = undefined
@@ -2051,22 +2082,22 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
   }
 
   // 竖屏 390：左右各 40px 留白 → 可起手区间 40~350
-  const oldW = window.innerWidth
-  window.innerWidth = 390
+  const oldW = winW
+  winW = 390
   dragAt(body25b, 36, 100)
   check('25b 竖屏 390 宽时，36px 起手仍算贴边（不算热区）', left25b === 0, `点了 ${left25b} 次`)
   dragAt(body25b, 44, 100)
   check('25b 竖屏 390 宽时，44px 起手已算热区（下限 40px）', left25b === 1, `点了 ${left25b} 次`)
-  window.innerWidth = oldW
+  winW = oldW
 
   // 横屏 844：5% = 42.2px
-  window.innerWidth = 844
+  winW = 844
   const before25b = left25b
   dragAt(body25b, 38, 100)
   check('25b 横屏 844 宽时，38px 起手仍算贴边', left25b === before25b, `还是 ${left25b} 次`)
   dragAt(body25b, 48, 100)
   check('25b 横屏 844 宽时，48px 起手已算热区（42px）', left25b === before25b + 1, `点了 ${left25b} 次`)
-  window.innerWidth = oldW
+  winW = oldW
 
   // 横滑容器让位：代码块 / 宽表格 / 能左右平移的图片区
   const scroller = mkEl('div')
