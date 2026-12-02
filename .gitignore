@@ -24,3 +24,6 @@ Thumbs.db
 test/probes/*.png
 test/probes/*.json
 test/probes/qr-*.json
+
+# 注入自测产物（inject-index-test 每次运行重写）
+test/probes/injected-index.html

@@ -84,6 +84,6 @@ check('没破坏宿主自己的 <title>', out.includes('<title>DeepSeek Harness<
 check('没破坏入口 script', out.includes('./assets/index-'))
 check('页面只有一个 <head>', (out.match(/<head/g) || []).length === 1, out.match(/<head/g)?.length)
 
-fs.writeFileSync('H:/因爱而生的鱼/dsh-my-phone/test/probes/injected-index.html', out)
+fs.writeFileSync(new URL('./probes/injected-index.html', import.meta.url), out)
 console.log(`\n${ok}/${ok + fail} 通过（注入结果已写到 test/probes/injected-index.html）`)
 process.exit(fail ? 1 : 0)

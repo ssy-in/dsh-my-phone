@@ -2,6 +2,6 @@ url: https://github.com/ssy-in/dsh-my-phone
 name: ssy-in/dsh-my-phone
 category: remote
 description:
-  en: Lets a phone reach the DeepSeek Harness desktop over a LAN address or a Cloudflare quick tunnel, with QR pairing, a live session feed, and its own multi-level notifications and popup bubbles (three urgency tiers with matching sounds and a badge), plus a floating desktop widget. Both entry points (LAN and the Cloudflare quick tunnel) start enabled by default; each phone pairs with its own token.
-  zh: 让手机连上本机的 DeepSeek Harness 桌面版：局域网或 Cloudflare 隧道二维码配对，实时消息列表，自带多重消息提示与通知弹窗（三档紧急度、对应音效与红点），外加桌面悬浮球。局域网与 Cloudflare 隧道两个入口默认都开启；每台手机用自己的配对令牌。
+  en: Continue your desktop [DSH] on your phone — scan a QR code once and the conversation comes with you over a LAN address or a Cloudflare quick tunnel. The mobile UI is heavily optimized (bottom sheets, large tap targets, notch and home-indicator insets, the soft keyboard never covering the floating ball, no jank when the keyboard opens or closes, edge swipes to open the sidebar and side panel, one-tap landscape fullscreen, back-button mis-touch guard), and it ships its own multi-level notifications and popup bubbles (three urgency tiers with matching sounds and a badge) plus a floating desktop widget.
+  zh: 在手机上继续用电脑上的 [DSH]：扫一次码，会话就跟着你走——局域网或 Cloudflare 隧道都行。移动端 UI 做了大幅优化（贴底抽屉、大号可点目标、刘海与手势条留位、软键盘不遮悬浮球、键盘开合不闪不卡、边缘滑动开关侧栏与侧面板、横屏全屏一键切换、返回键误触保护），并自带多重消息提示与通知弹窗（三档紧急度、对应音效与红点）和桌面悬浮球。
 icon: https://raw.githubusercontent.com/ssy-in/dsh-my-phone/main/icon-256.png
