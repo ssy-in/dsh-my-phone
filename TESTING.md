@@ -5,11 +5,11 @@
 ## 离线回归
 
 ```bash
-node test/widget-dom-test.mjs   # 悬浮球 / 弹窗 / 气泡 / 手势 / 返回键 / 横屏（179 项，主力）
+node test/widget-dom-test.mjs   # 悬浮球 / 弹窗 / 气泡 / 手势 / 返回键 / 横屏 / 桌面不受影响（186 项，主力）
 node test/panel-test.js         # 面板 HTTP 接口与快照字段（29）
 node test/feed-test.mjs         # 消息中心分流、分级、会话名截断（47）
 node test/approval-test.mjs     # 授权提醒：文案、合并、ack、截断（20）
-node test/mobile-pwa-test.mjs   # 补丁层与 PWA 注入行：三行注入、不重复推、只在窄屏生效（28）
+node test/mobile-pwa-test.mjs   # 补丁层与 PWA 注入行：三行注入、不重复推、只在手机形态生效（29）
 node test/passkey-test.mjs      # 长期凭据的签发 / 校验 / 作废（22）
 node test/audio-test.mjs        # 三档音效与音量映射（16）
 node test/state-test.js         # state.json 读写、迁移、设备合并与旧 id 解析（14）
@@ -31,7 +31,7 @@ node test/tdz-scan.mjs          # 静态扫描渲染路径上「先用后声明�
 两个可能「看起来红但其实不是」的项：
 
 - `widget-test` 的「非回环 Host → 403」在 Node 24 下会失败 —— 新版 `fetch` 会改写 `Host` 头。
-- `mobile-css-live-test` 需要本机有 Edge/Chrome；起不来时自动跳过并记 `0/0`。
+- `mobile-css-live-test` 需要本机有 Edge/Chrome；起不来时自动跳过并记 `0/0`。它跑三档：手机（`?m=1`）→ 16px/manipulation；桌面 1280 → 13px/auto；**桌面拉窄到 390 且不带手机标记 → 仍是 13px/auto**（证明补丁层不吃桌面）。
 
 ## 自检（会起临时宿主）
 

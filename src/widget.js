@@ -70,6 +70,14 @@
     return false
   })()
   var TILE = IS_MOBILE ? 73 : 121
+  // v2.0.2：手机补丁层（src/mobile.css）里的选择器全部挂在 html.dmp-mobile 下，
+  // 这样「把桌面窗口拉窄到 767 以下」也不会被套上手机样式 —— 用户要求手机端
+  // 的操作不要影响桌面端。标记只在手机形态下加。
+  try {
+    if (IS_MOBILE) document.documentElement.classList.add('dmp-mobile')
+  } catch (e) {
+    /* 加不上就当桌面，补丁层不生效而已 */
+  }
   var RATIO = 459 / 512
   var W = TILE
   var H = Math.round(TILE * RATIO)
@@ -683,6 +691,10 @@ var bubbleBusyTimer = 0
 
     function begin(target, x, y) {
       if (drag || !target) return
+      // v2.0.2：桌面端一概不接管手势（手机端的操作不该改桌面端的手感）。
+      // 我们自己的底部弹窗只在手机上才是「贴底抽屉」，桌面上它是居中卡片，
+      // 下拉关闭没有意义，所以 sheet 也一并锁在手机形态里。
+      if (!mobileish()) return
       // 我们自己的弹窗：只有标题条 / 页签条是把手，其他位置留给自己滚动
       if (sheetOpen()) {
         var card = onGrip(target) && eachUp(target, function (n) { return clsHas(n, 'dmp-card') })
@@ -697,7 +709,6 @@ var bubbleBusyTimer = 0
         }
         return
       }
-      if (!IS_MOBILE && !window.__dshMyPhoneForceMobile) return
       // 起手点在能横向滚动的容器里（代码块 / 宽表格）不接管
       if (inHScroller(target)) return
       // 边缘 40px（或 5% 屏宽）留给系统手势，只有「关」的时候不分边缘
@@ -982,23 +993,18 @@ var bubbleBusyTimer = 0
   }
   // 手势那边已经算过「哪扇开着」了，直接复用它的结论（用户要的就是这条）：
   // 每次按下手指顺便把球藏起来，不用等 6 秒轮询。
+  // v2.0.2：「抽屉开着就让开」纯属手机上的手感问题（手指挡球），桌面端一概不动 ——
+  // 用户要求手机端的操作不要影响桌面端。
   function syncBallHiddenBy(leftOn, rightOn) {
-    var hide = false
-    try {
-      hide = !!leftOn || !!rightOn || (panel && panel.isOpen && panel.isOpen())
-    } catch (e) {
-      hide = false
-    }
-    applyBallHidden(hide)
+    applyBallHidden(mobileish() ? !!(leftOn || rightOn || (panel && panel.isOpen && panel.isOpen())) : false)
   }
   function syncBallHidden() {
     if (!el) return
     var hide = false
     try {
-      hide =
-        ballLeftCounts() ||
-        !!findEl(isRightDrawer) ||
-        (panel && panel.isOpen && panel.isOpen())
+      hide = mobileish()
+        ? ballLeftCounts() || !!findEl(isRightDrawer) || (panel && panel.isOpen && panel.isOpen())
+        : false
     } catch (e) {
       hide = false
     }

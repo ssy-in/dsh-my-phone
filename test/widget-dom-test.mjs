@@ -2416,6 +2416,25 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
     !!ball30 && String(ball30.className || '').indexOf('dmp-w-away') < 0,
     ball30 ? String(ball30.className || '(空)') : '(没有球)'
   )
+
+  // v2.0.2：桌面端「右侧面板开着」也不该把球藏掉 —— 藏球是手机上手指挡屏的手感问题
+  const rp30 = mkEl('div')
+  rp30.setAttribute('data-sidebar-right-panel', 'push')
+  rp30.setAttribute('data-sidebar-right-open', '1')
+  document.body.appendChild(rp30)
+  if (typeof window.__dshMyPhoneSyncBallHidden === 'function') window.__dshMyPhoneSyncBallHidden()
+  check(
+    '30 桌面端右面板开着时悬浮球也不藏（手机端操作不影响桌面）',
+    !!ball30 && String(ball30.className || '').indexOf('dmp-w-away') < 0,
+    ball30 ? String(ball30.className || '(空)') : '(没有球)'
+  )
+  rp30.remove()
+  if (typeof window.__dshMyPhoneSyncBallHidden === 'function') window.__dshMyPhoneSyncBallHidden()
+  check(
+    '30 桌面形态下 html 上没有 dmp-mobile 标记（手机补丁层不生效）',
+    String(document.documentElement.className || '').indexOf('dmp-mobile') < 0,
+    String(document.documentElement.className || '(空)')
+  )
 }
 
 console.log(`\n${pass}/${total} 通过`)

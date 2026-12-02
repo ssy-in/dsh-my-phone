@@ -44,7 +44,7 @@ if (!browser) {
 const probe = new URL('./probes/mobile-css-probe.html', import.meta.url)
 
 /** 在给定窗口尺寸下跑一次 probe，把页面里写好的实测字符串取回来。 */
-function measure(width, height) {
+function measure(width, height, mobile) {
   const ud = path.join(os.tmpdir(), `dshmp-ud-${width}-${Date.now()}`)
   try {
     const out = execFileSync(
@@ -57,7 +57,7 @@ function measure(width, height) {
         `--window-size=${width},${height}`,
         '--virtual-time-budget=1200',
         '--dump-dom',
-        probe.href,
+        mobile ? probe.href + '?m=1' : probe.href,
       ],
       { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'ignore'] },
     )
@@ -87,7 +87,7 @@ function measure(width, height) {
   }
 }
 
-const phone = measure(390, 844)
+const phone = measure(390, 844, true)
 // 浏览器装了 ≠ 跑得起来：沙箱/权限策略下 spawn 会直接 EPERM（crashpad 也起不来）。
 // 这种情况当作「环境不给验证」跳过，不判失败 —— 否则每次换环境这条都会假红。
 if (!phone) {
@@ -109,11 +109,28 @@ if (phone) {
   )
 }
 
-const desk = measure(1280, 800)
+const desk = measure(1280, 800, false)
 check('桌面窗口跑得起来', Boolean(desk), desk ? '' : '浏览器没有返回 DOM')
 if (desk) {
   check('桌面宽度下不生效（字号保持宿主自己的 13px）', desk.fontSize === '13px', desk.fontSize)
   check('桌面宽度下不生效（touch-action 保持 auto）', desk.touchAction === 'auto', desk.touchAction)
+}
+
+// v2.0.2：桌面窗口被拉窄到手机宽度时，补丁层也不能生效（用户：手机端的操作别影响桌面端）。
+// 判断依据是 html 上没有 dmp-mobile 标记 —— 这个类只在手机形态下由 widget.js 加上。
+const narrowDesk = measure(390, 844, false)
+check('窄窗口的桌面跑得起来', Boolean(narrowDesk), narrowDesk ? '' : '浏览器没有返回 DOM')
+if (narrowDesk) {
+  check(
+    '桌面窗口拉窄到 390 宽也不吃手机样式（字号仍是 13px）',
+    narrowDesk.fontSize === '13px',
+    narrowDesk.fontSize,
+  )
+  check(
+    '桌面窗口拉窄到 390 宽也不吃手机样式（touch-action 仍是 auto）',
+    narrowDesk.touchAction === 'auto',
+    narrowDesk.touchAction,
+  )
 }
 
 console.log(`\n${ok}/${ok + fail} 通过`)

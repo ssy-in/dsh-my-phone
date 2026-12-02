@@ -51,6 +51,35 @@ check(
   '补丁 CSS 用了 dvh（100vh 在手机上是错的）',
   Boolean(cssRow) && cssRow.text.includes('100dvh'),
 )
+// v2.0.2：整份补丁层的选择器都挂在 html.dmp-mobile 下 —— 桌面窗口拉窄也不受影响
+const bareSel = (() => {
+  if (!cssRow) return ['(没有 CSS 行)']
+  const noComment = cssRow.text.replace(/\/\*[\s\S]*?\*\//g, '')
+  const bad = []
+  let buf = ''
+  for (const ch of noComment) {
+    if (ch === '{') {
+      const t = buf.trim()
+      const isAt = t.startsWith('@')
+      const isKfStep = /^(from|to|\d+%)$/.test(t)
+      if (!isAt && !isKfStep) {
+        for (const one of t.split(',')) {
+          const s = one.trim()
+          if (s && !s.startsWith('html.dmp-mobile')) bad.push(s)
+        }
+      }
+      buf = ''
+    } else if (ch === '}') {
+      buf = ''
+    } else buf += ch
+  }
+  return bad
+})()
+check(
+  '补丁 CSS 全部锁在 html.dmp-mobile 下（桌面拉窄也不吃手机样式）',
+  bareSel.length === 0,
+  bareSel.length ? bareSel.slice(0, 3).join(' | ') : 'ok',
+)
 
 const headRow = table.find((r) => r.kind === 'html')
 check('有 PWA head 行', Boolean(headRow))
