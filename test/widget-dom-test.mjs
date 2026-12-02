@@ -2301,6 +2301,8 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
 
 // ---------- 27. v1.8.62：抽屉开着时悬浮球要让开 ----------
 {
+  // 明确按手机形态测（桌面端常驻左栏不算「抽屉开着」，见第 30 组）
+  window.__dshMyPhoneForceMobile = true
   const col = mkEl('div')
   col.className = 'mP3x-q_sidebarCol'
   col.getBoundingClientRect = () => ({ left: 0, top: 0, right: 280, bottom: 800, width: 280, height: 800 })
@@ -2330,11 +2332,13 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
   check('27 右面板开着时悬浮球也让开', !!ball && String(ball.className || '').indexOf('dmp-w-away') >= 0, ball ? ball.className : '(没有球)')
   rp.remove()
   col.remove()
+  window.__dshMyPhoneForceMobile = false
   if (typeof window.__dshMyPhoneSyncBallHidden === 'function') window.__dshMyPhoneSyncBallHidden()
 }
 
 // ---------- 28. v1.8.62：右面板开着时右划仍能收起（不被 inHScroller 误拦） ----------
 {
+  window.__dshMyPhoneForceMobile = true
   const rp28 = mkEl('div')
   rp28.setAttribute('data-sidebar-right-panel', 'push')
   rp28.setAttribute('data-sidebar-right-open', '1')
@@ -2369,6 +2373,48 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
     '29 暴露了「按已知开合结论同步悬浮球」的入口（手势直接复用这份判断）',
     typeof window.__dshMyPhoneSyncBallHiddenBy === 'function',
     typeof window.__dshMyPhoneSyncBallHiddenBy
+  )
+}
+
+// ---------- 30. v2.0.1：桌面端那片常驻左栏不算「抽屉开着」（否则球永远隐身） ----------
+{
+  const flatEls30 = (root, out = []) => {
+    if (!root) return out
+    out.push(root)
+    for (const k of root.children || []) flatEls30(k, out)
+    return out
+  }
+  const ball30 = flatEls30(document.documentElement).find((n) => n.id === 'dsh-my-phone-widget')
+  const col30 = mkEl('div')
+  col30.className = 'mP3x-q_sidebarCol'
+  col30.getBoundingClientRect = () => ({ left: 0, top: 0, right: 280, bottom: 800, width: 280, height: 800 })
+  document.body.appendChild(col30)
+
+  // 桌面形态：不强制手机 → 常驻左栏在，球必须还在
+  window.__dshMyPhoneForceMobile = false
+  if (typeof window.__dshMyPhoneSyncBallHidden === 'function') window.__dshMyPhoneSyncBallHidden()
+  check(
+    '30 桌面端常驻左栏开着时，悬浮球不被藏起来',
+    !!ball30 && String(ball30.className || '').indexOf('dmp-w-away') < 0,
+    ball30 ? String(ball30.className || '(空)') : '(没有球)'
+  )
+
+  // 手机形态：同一片左栏算抽屉 → 让开
+  window.__dshMyPhoneForceMobile = true
+  if (typeof window.__dshMyPhoneSyncBallHidden === 'function') window.__dshMyPhoneSyncBallHidden()
+  check(
+    '30 手机形态下同一片左栏算开着，悬浮球让开',
+    !!ball30 && String(ball30.className || '').indexOf('dmp-w-away') >= 0,
+    ball30 ? String(ball30.className || '(空)') : '(没有球)'
+  )
+
+  col30.remove()
+  window.__dshMyPhoneForceMobile = false
+  if (typeof window.__dshMyPhoneSyncBallHidden === 'function') window.__dshMyPhoneSyncBallHidden()
+  check(
+    '30 左栏移除后悬浮球回来',
+    !!ball30 && String(ball30.className || '').indexOf('dmp-w-away') < 0,
+    ball30 ? String(ball30.className || '(空)') : '(没有球)'
   )
 }
 

@@ -541,6 +541,16 @@ var bubbleBusyTimer = 0
   function leftOpenNow() {
     return !!findEl(isLeftDrawer) || !!findLeftCol()
   }
+  // 手机形态判定（含测试缝）。桌面端没有 UA 标记时靠它区分。
+  function mobileish() {
+    return !!(IS_MOBILE || window.__dshMyPhoneForceMobile)
+  }
+  // v2.0.1：桌面端（宽屏）那片 280px 左栏是布局的一部分、一直"开着"，
+  // 把它算成"有抽屉开着"会让悬浮球在桌面上永远隐身（用户报：重启后看不到球）。
+  // 只有手机形态才把常驻左栏当抽屉；真抽屉（role=dialog）两端都算。
+  function ballLeftCounts() {
+    return !!findEl(isLeftDrawer) || (mobileish() && !!findLeftCol())
+  }
   function toggleOf(kind) {
     var attr = kind === 'left' ? 'data-sidebar-toggle' : 'data-sidebar-right-toggle'
     // 收起态下宿主的抽屉容器往往没有 role/aria-modal（isLeftDrawer 认不出来），
@@ -650,23 +660,24 @@ var bubbleBusyTimer = 0
     // v1.8.62 性能：一次遍历同时判「左抽屉 / 右抽屉 / 横屏常驻左栏 / 起手在谁的地盘上」，
     // 原来按 subs 要跑 3~6 趟整树（findEl 每趟都从 body 开始，找不到再扫 documentElement）。
     function surveySide(target) {
-      var out = { left: false, right: false, inLeft: false, inRight: false }
+      var out = { left: false, right: false, inLeft: false, inRight: false, leftDrawer: false, leftCol: false }
       eachUp(target, function (n) {
-        if (isLeftDrawer(n)) out.left = true
+        if (isLeftDrawer(n)) out.leftDrawer = true
         if (isRightDrawer(n)) out.right = true
-        if (clsSuffix(n, 'sidebarCol') && colVisible(n)) out.left = true
+        if (clsSuffix(n, 'sidebarCol') && colVisible(n)) out.leftCol = true
         if (clsSuffix(n, 'sidebarCol')) out.inLeft = true
         if (attrOf(n, 'data-sidebar-right-panel') !== null) out.inRight = true
         return false
       })
-      if (!out.left) {
+      if (!out.leftCol) {
         var col = findLeftCol()
-        if (col && colVisible(col)) out.left = true
+        if (col && colVisible(col)) out.leftCol = true
       }
       if (!out.right) {
         var rp = findEl(isRightDrawer)
         if (rp) out.right = true
       }
+      out.left = out.leftDrawer || out.leftCol
       return out
     }
 
@@ -696,7 +707,8 @@ var bubbleBusyTimer = 0
       // 当前开着哪扇（一次遍历）
       var side = surveySide(target)
       // 顺便把球的显隐藏掉 —— 跟手势用同一份判断，不再另跑一遍
-      syncBallHiddenBy(side.left, side.right)
+      // （桌面端常驻左栏不算「抽屉开着」，否则球会一直隐身）
+      syncBallHiddenBy(side.leftDrawer || (!mobileish() ? false : side.leftCol), side.right)
       var kind = null
       if (side.left && side.right) {
         // 两边都开着：谁的地盘关谁，空白（遮罩）处先关右面板（它盖在最上层）
@@ -984,7 +996,7 @@ var bubbleBusyTimer = 0
     var hide = false
     try {
       hide =
-        !!leftOpenNow() ||
+        ballLeftCounts() ||
         !!findEl(isRightDrawer) ||
         (panel && panel.isOpen && panel.isOpen())
     } catch (e) {
