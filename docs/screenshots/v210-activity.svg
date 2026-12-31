@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="640" viewBox="0 0 560 640" role="img" aria-labelledby="title" font-family="system-ui, Microsoft YaHei, PingFang SC, sans-serif"><title id="title">查看消息 · Review activity</title>
+<rect x="0" y="0" width="560" height="640" rx="28" fill="#edf5f9"/>
+<text x="40" y="51" font-size="17" fill="#16788b" font-weight="700" text-anchor="start">MY PHONE   /   02</text>
+<text x="40" y="99" font-size="34" fill="#123349" font-weight="750" text-anchor="start">查看消息</text>
+<text x="40" y="134" font-size="24" fill="#47667c" font-weight="500" text-anchor="start">Review activity</text>
+<rect x="31" y="176" width="498" height="428" rx="26" fill="#d8e8ef"/>
+<rect x="31" y="168" width="498" height="428" rx="26" fill="white"/>
+<text x="60" y="216" font-size="24" fill="#152f40" font-weight="700" text-anchor="start">手机连接</text>
+<rect x="175" y="186" width="54" height="40" rx="10" fill="#e6f8fb"/>
+<text x="202" y="213" font-size="18" fill="#095c76" font-weight="700" text-anchor="middle">EN</text>
+<text x="481" y="217" font-size="28" fill="#547082" font-weight="500" text-anchor="start">×</text>
+<rect x="60" y="242" width="124" height="67" rx="12" fill="#e5f6fa"/>
+<rect x="74" y="307" width="96" height="4" rx="2" fill="#137fa1"/>
+<text x="122" y="270" font-size="18" fill="#056479" font-weight="600" text-anchor="middle">消息/日志</text>
+<text x="122" y="294" font-size="16" fill="#526e82" font-weight="500" text-anchor="middle">Activity</text>
+<text x="280" y="270" font-size="18" fill="#526e82" font-weight="600" text-anchor="middle">连接</text>
+<text x="280" y="294" font-size="16" fill="#526e82" font-weight="500" text-anchor="middle">Connect</text>
+<text x="438" y="270" font-size="18" fill="#526e82" font-weight="600" text-anchor="middle">高级</text>
+<text x="438" y="294" font-size="16" fill="#526e82" font-weight="500" text-anchor="middle">Advanced</text>
+<rect x="58" y="332" width="444" height="156" rx="16" fill="#fff4dd"/>
+<text x="82" y="367" font-size="23" fill="#996116" font-weight="700" text-anchor="start">等授权</text>
+<text x="82" y="397" font-size="20" fill="#996116" font-weight="600" text-anchor="start">Approval needed</text>
+<text x="82" y="438" font-size="19" fill="#16354a" font-weight="500" text-anchor="start">请在 DSH 中处理授权</text>
+<text x="82" y="466" font-size="18" fill="#405a6c" font-weight="500" text-anchor="start">Review the request in DSH</text>
+<rect x="58" y="508" width="444" height="64" rx="14" fill="#096e83"/>
+<text x="280" y="548" font-size="20" fill="white" font-weight="650" text-anchor="middle">排查日志  /  Diagnostics</text>
+</svg>

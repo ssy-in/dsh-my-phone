@@ -12,6 +12,23 @@
 
 ---
 
+## 功能预览 · Preview
+
+| 连接 · Connect | 消息 · Activity | 设置 · Settings |
+| :---: | :---: | :---: |
+| ![连接手机 · Connect your phone](https://raw.githubusercontent.com/ssy-in/dsh-my-phone/v2.1.0/docs/screenshots/v210-connect.svg) | ![查看消息 · Review activity](https://raw.githubusercontent.com/ssy-in/dsh-my-phone/v2.1.0/docs/screenshots/v210-activity.svg) | ![手机设置 · Mobile settings](https://raw.githubusercontent.com/ssy-in/dsh-my-phone/v2.1.0/docs/screenshots/v210-settings.svg) |
+
+界面示意，使用示例数据。 · Illustrations with sample data.
+
+## 2.1.0 更新 · What’s new
+
+- 修复新版 DSH 配对后出现的 503，改善断线恢复。<br>
+  Fixed the pairing error (503) on newer DSH versions and improved reconnection.
+- 支持中英切换、手机备注和悬浮球自定义。<br>
+  Switch languages, rename your phone and customize the floating button.
+- 点击气泡收起，显示消息时点悬浮球直达日志。<br>
+  Tap a notification to dismiss it or tap the floating button to open Activity.
+
 ## 它解决什么
 
 人在公司，DSH 在家里电脑上。想接着问两句，不用远程桌面、不用 VNC、不用装客户端 —— 手机上打开一个网页，看到的就是**原生 DSH 界面**。
