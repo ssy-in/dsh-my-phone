@@ -6,10 +6,8 @@
 
 > **English** · Scan a QR code from your phone and keep talking to the DSH session running on your desktop. No app, no account, no client to install — just a web page that is the real DSH UI, with a mobile-specific UI layer, gesture navigation, orientation switching, back-button guard and multi-level alerts.
 
-> ## 🚨 开启前必读
-> **打开这个入口，等于把这台电脑上的 DSH 账号密码贴在门框上。**
-> 任何拿到入口的人都能以你的身份读文件、跑命令、看全部对话。
-> 局域网入口默认打开（装好就能用），用不到时请关掉；外网隧道也默认打开，不用请关掉。
+> **请勿分享二维码或配对链接。** 获得配对权限的人可以查看对话，并以你的权限操作电脑。
+> 局域网和外网访问默认开启，不用时请在「高级」中关闭。局域网使用明文 HTTP，仅在可信网络中使用。
 > 完整风险清单见 [SECURITY.md](./SECURITY.md)。
 
 ---
@@ -46,18 +44,15 @@ dsh plugin add dsh-my-phone --profile desktop
 #    http://127.0.0.1:8080/__myphone/   （只能在本机打开）
 ```
 
-1. 在设置页点一下「**生成二维码**」（不会自动生成；屏幕上有码才说明它是刚生成的）
-2. 手机扫码 → 出现「**信任这台电脑？**」→ 点「信任这台电脑，进入 DSH」
-3. 完成。之后手机直接打开那个地址就行
+1. 在电脑上点 DSH 悬浮球，打开「连接」。如未显示二维码，点「生成二维码」。独立管理页需要手动生成。
+2. 手机和电脑在同一网络时选局域网，否则选外网。用手机扫码，确认是自己的电脑后再授权。
+3. 保持电脑上的 DSH 运行。下次可直接打开原地址；外网地址变化后需要重新扫码。
 
-> 二维码里带**一次性票据**（3 分钟、用一次作废），不会自动刷新 —— 到期就再点「换一个二维码」。
-> 手输配对码已取消：手机端只有扫码这一条路。
-
-DSH 任意界面**右下角**都有悬浮图标（图标 + 一行「连接 DSH」），点开就是同一个二维码。连上以后那行字自动消失；悬停会轻弹一下，按住可拖到任意一条边。
+二维码 3 分钟内有效，只能使用一次。更换二维码后旧码立即失效。
 
 ### 外网（在公司用家里电脑）
 
-1. 第一次开启时插件自动后台下载 `cloudflared`（约 53 MB，有进度，只下一次）
+1. Windows 首次开启时自动下载并验证 `cloudflared` 的数字签名。其他系统或系统验签不可用时，请手动配置已核验的 `cloudflaredPath`。
 2. 等 10~30 秒出现 `https://xxx.trycloudflare.com`
 3. 手机打开这个地址（或直接扫码），点一次「信任这台电脑」
 
@@ -69,12 +64,12 @@ DSH 任意界面**右下角**都有悬浮图标（图标 + 一行「连接 DSH�
 
 | 连接 | 消息/日志 |
 |---|---|
-| ![连接页](docs/screenshots/03-connect.png) | ![消息页](docs/screenshots/02-messages.png) |
+| ![连接页](https://raw.githubusercontent.com/ssy-in/dsh-my-phone/main/docs/screenshots/03-connect.png) | ![消息页](https://raw.githubusercontent.com/ssy-in/dsh-my-phone/main/docs/screenshots/02-messages.png) |
 | 局域网 / 外出两张码可切换，默认给局域网那张 | 全部提醒历史，按时间倒序，P0/P1/P2 三色标签 |
 
 | 高级 | 气泡提醒 |
 |---|---|
-| ![高级页](docs/screenshots/01-advanced.png) | ![气泡提醒](docs/screenshots/04-bubble-approval.png) |
+| ![高级页](https://raw.githubusercontent.com/ssy-in/dsh-my-phone/main/docs/screenshots/01-advanced.png) | ![气泡提醒](https://raw.githubusercontent.com/ssy-in/dsh-my-phone/main/docs/screenshots/04-bubble-approval.png) |
 | 入口开关、已配对设备（备注 / 断开 / 删除）、音效设置 | 悬浮球旁自动弹出，点球看详情 |
 
 ## 提醒分三档
@@ -105,7 +100,7 @@ DSH 任意界面**右下角**都有悬浮图标（图标 + 一行「连接 DSH�
 
 ## 安全设计（三条原则）
 
-1. **不碰密钥文件**。不解析 `.credentials.yaml`，而是走宿主官方 `ctx.connection.authenticatedUrl()` 换一枚官方会话 —— 宿主改版也炸不了。
+1. **不碰密钥文件**。不解析 `.credentials.yaml`；新版 DSH 从官方 `webserver/entry-url` 入口取启动令牌，旧版走 `ctx.connection.authenticatedUrl()`，再换取官方会话 cookie。
 2. **管理面与访问面物理分离**。管理页只绑 `127.0.0.1`，公网监听器收到该路径直接 404。
 3. **凭据可吊销**。一台设备一枚 HMAC 令牌，删掉设备立刻失效，不需要换全局口令。
 
@@ -117,13 +112,13 @@ DSH 任意界面**右下角**都有悬浮图标（图标 + 一行「连接 DSH�
 - 手机端不能保证自动锁横屏：浏览器只在全屏 + 系统允许时才让锁方向，iOS 基本不行。「横屏全屏」按钮会尽力试一次，并明确告诉你成没成。
 - 系统/外壳级侧滑（安卓系统手势、微信外壳左滑、iOS Safari 边缘回退）拦不住，靠「返回键两击确认」兜底。
 - 外网隧道的回源是明文，Cloudflare 侧可见 —— 外网模式下别聊敏感内容。
-- 手机浏览器丢弃 `SameSite=Lax` cookie 时，靠长期凭据（`#_k=` 落进 localStorage）自动接回登录态。
+- 手机浏览器清除本地凭据后，可能需要重新扫码。
 
 ## 连不上怎么查
 
-1. **悬浮窗 → 高级 → 排查日志 → 展开**：列出最近 8 条动静（配对成功/被拒原因、连不上本机 DSH、宿主报错）。
+1. 在悬浮面板的消息页查看排查日志，确认是配对、网络还是 DSH 认证失败。
 2. `~/.dsh/.dsh-my-phone/pair.log`：每次配对尝试一行（时间、方式、失败原因、来源、UA）。
-3. `~/.dsh/.dsh-my-phone/error.log`：出 500 时是完整堆栈 + 当时的请求行与 UA。
+3. `~/.dsh/.dsh-my-phone/error.log`：服务异常时记录错误堆栈，请勿直接公开日志。
 
 ## 架构与开发
 

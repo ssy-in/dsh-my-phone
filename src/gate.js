@@ -1,12 +1,14 @@
+import { createApprovalInbox } from './approval-inbox.js'
+import { clipTags } from './notice-titles.js'
 import http from 'node:http'
-import net from 'node:net'
+import https from 'node:https'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { Pairing, signDeviceToken, verifyDeviceToken } from './pair.js'
 import { adminPage, errorPage, scanPage, staleHostPage, trustPage } from './pages.js'
 import { diagPage } from './diag.js'
-import { MANIFEST_PATH, MANIFEST_TEXT, MANIFEST_TYPE } from './pwa.js'
+import { MANIFEST_PATH, MANIFEST_TEXT, MANIFEST_TYPE, PWA_FILES } from './pwa.js'
 import { uaFamily } from './state.js'
 
 const COOKIE = 'myphone_dev'
@@ -16,7 +18,7 @@ const BODY_LIMIT = 4 * 1024
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 const ICON_FILE = new URL('../icon.png', import.meta.url)
 const ICON96_FILE = new URL('../icon-96.png', import.meta.url)
-const ICON_FAB_FILE = new URL('../icon-tight.png', import.meta.url)
+const ICON_FAB_FILE = new URL('../icon-fab.png', import.meta.url)
 // v1.8.3：手机端也要拿到悬浮球脚本与音效引擎。
 // 之前这两个文件只在宿主 web 服务器（回环）上有，手机走公网口时被 ADMIN 前缀的 404 拦掉，
 // 表现就是「手机上没有悬浮球 / 没有 logo」，桌面上却一切正常。
@@ -25,11 +27,6 @@ const AUDIO_FILE = new URL('../src/audio.js', import.meta.url)
 // v1.8.56：PWA（装到手机主屏幕）用的 manifest 与图标。手机走公网口，
 // 这几张图 + manifest 必须不经登录校验就能拿到，否则「添加到主屏幕」会失败。
 // 文案与图标的定义只有一份（src/pwa.js），panel.js 的回环路由读同一份，免得两边写岔。
-const PWA_ICON_FILES = {
-  '/__myphone/icon-192.png': new URL('../icon-192.png', import.meta.url),
-  '/__myphone/icon-512.png': new URL('../icon-512.png', import.meta.url),
-  '/__myphone/icon-maskable-512.png': new URL('../icon-maskable-512.png', import.meta.url),
-}
 
 /** 取异常信息的第一行：给错误页显示，不把堆栈糊到用户脸上。 */
 function firstLine(err) {
@@ -197,13 +194,6 @@ export function createGate({
    * `【${title}】 …` 的文案、授权文案、技术动态全都会被统一裁掉，
    * 不用逐个改，也不会漏。（只裁【】里的，正文一个字不动。）
    */
-  const TAG_MAX = 6
-  function clipTags(text) {
-    return String(text == null ? '' : text).replace(/【([^】]*)】/g, (all, inner) =>
-      inner.length > TAG_MAX ? `【${inner.slice(0, TAG_MAX)}…】` : all,
-    )
-  }
-
   function note(kind, text) {
     // v1.2.0：事件带自增序号，前端要能稳定认「同一条」并做合并
     eventSeq += 1
@@ -273,129 +263,9 @@ export function createGate({
    * 合并：同一个会话 8 秒内只留一条（count 累加），一次工具连跑十下也只弹一个气泡。
    * 时效：90 秒没动静就当它已经被处理掉了，不再出现在列表里。
    */
-  const APPROVAL_MERGE_MS = 8_000
-  // 0 = 不按时间淘汰：等人工处理、或者自己点掉（用户要求「不自动消失」）
-  const APPROVAL_TTL_MS = 0
-  // v1.8.29：宿主没给 approvalId 的那批（`id === ''`）永远等不到 approval/decided，
-  // 一旦宿主那边换了 id 或者授权是在别的通道答的，就会永久挂在「等授权」里把红点顶住
-  // （实测挂了 8 条、从昨晚 22:52 一直挂到今早）。这批只留 20 分钟兜底 ——
-  // 有 id 的那批依旧不按时间淘汰，保持「不自动消失」。
-  const APPROVAL_NOID_TTL_MS = 20 * 60_000
-  const approvals = []
-  let approvalSeq = 0
-  const shortTitle = (title) => {
-    // v1.3.0：会话 id 形如 session-xxxx，前 6 位永远是「sessio」，绝不能当名字用
-    let t = String(title || '').trim()
-    if (!t || /^sessio/i.test(t) || /^[0-9a-f]{6,8}$/i.test(t)) t = '未命名会话'
-    // v1.8.38：用户要「【六个字】里就放六个字，多的省略号」——
-    // 名字太长会把气泡正文挤到下一行、手机上一行只放得下四五个字。
-    // v1.1.18 那会儿从 5 字放宽到 12 字，现在收回到 6 字。
-    return t.length > 6 ? `${t.slice(0, 6)}…` : t
-  }
-  const approvalHead = (title, tool) => {
-    const t = String(title || '').trim()
-    // 会话还没命名时，用工具名说清「在等授权的是什么」，总比一个空标题强
-    return shortTitle(t || (tool ? `等批准 ${tool}` : '某个会话'))
-  }
-  // 文案是用户定的格式：「[会话名] 正在请求授权...」，中括号由前端上橙色
-  // v1.2.1：中括号换成【】—— 视觉上更像「会话名的标签」而不是 Markdown 链接
-  const approvalText = (title, count, tool) => `【${approvalHead(title, tool)}】 正在请求授权...`
-  function noteApproval(sessionId, title, tool, approvalId) {
-    const now = Date.now()
-    const sid = String(sessionId || '')
-    const name = String(tool || '')
-    const last = approvals.length ? approvals[approvals.length - 1] : null
-    if (last && last.sessionId === sid && now - last.at <= APPROVAL_MERGE_MS) {
-      last.count += 1
-      last.at = now
-      if (!last.tool && name) last.tool = name
-      // v1.8.29：合并窗里又来了新的 approvalId，也得记住 —— 否则这一行永远
-      // 攥着第一次那个 id，后面 decided 来的是新 id，匹配不上，这行就删不掉了。
-      // 用一个 ids 数组记住窗口内所有 id（保留 id 字段 = 第一个，向后兼容），
-      // decideApproval 命中任意一个就算这条已经答掉了。
-      if (approvalId) {
-        if (!Array.isArray(last.ids)) last.ids = last.id ? [last.id] : []
-        const nid = String(approvalId)
-        if (last.ids.indexOf(nid) < 0) last.ids.push(nid)
-      }
-      last.name = approvalHead(last.title, last.tool)
-      last.text = approvalText(last.title, last.count, last.tool)
-      emitChange()
-      return last
-    }
-    approvalSeq += 1
-    const row = { seq: approvalSeq, at: now, sessionId: sid, title: String(title || ''), tool: name, count: 1, id: String(approvalId || '') }
-    row.ids = row.id ? [row.id] : []
-    row.name = approvalHead(row.title, row.tool)
-    row.text = approvalText(row.title, 1, row.tool)
-    // v1.8.29：同一个会话只保留最新那条待授权。旧的那些早该被答掉了 ——
-    // 留着只会让「等授权」越堆越多、红点数到 8 还清不掉（实测过）。
-    // 一个会话同一时刻只可能在一个审批点上等人，所以同会话的前几条一律作废。
-    for (let i = approvals.length - 1; i >= 0; i--) {
-      const a = approvals[i]
-      if (!a.outcome && a.sessionId === sid) approvals.splice(i, 1)
-    }
-    approvals.push(row)
-    if (approvals.length > 8) approvals.shift()
-    emitChange()
-    return row
-  }
+  const { noteApproval, clearApprovalsForSession, pendingApprovals, ackApproval, decideApproval } =
+    createApprovalInbox({ resolveTitle, emitChange })
 
-  /**
-   * v1.8.29：这一轮结束了，它之前报的那些「等授权」不可能还挂着 —— 一次清干净。
-   * （宿主那边答完授权这一轮就继续跑，turn/end 一到就是「没人还在等」的确证。）
-   */
-  function clearApprovalsForSession(sessionId) {
-    const sid = String(sessionId || '')
-    if (!sid) return 0
-    let n = 0
-    for (let i = approvals.length - 1; i >= 0; i--) {
-      if (!approvals[i].outcome && approvals[i].sessionId === sid) {
-        approvals.splice(i, 1)
-        n += 1
-      }
-    }
-    if (n) emitChange()
-    return n
-  }
-  function pendingApprovals() {
-    const now = Date.now()
-    const live = typeof resolveTitle === 'function' ? resolveTitle : null
-    return approvals
-      .filter((a) => {
-        if (a.outcome) return false
-        if (APPROVAL_TTL_MS && now - a.at > APPROVAL_TTL_MS) return false
-        // 没拿到 approvalId 的：宿主那边答掉了也通知不到我们，只能靠时间兜底
-        if (!a.id && now - a.at > APPROVAL_NOID_TTL_MS) return false
-        return true
-      })
-      .map((a) => {
-        const fresh = live && a.sessionId ? String(live(a.sessionId) || '').trim() : ''
-        const title = fresh || a.title
-        return { ...a, title, name: approvalHead(title, a.tool), text: approvalText(title, a.count, a.tool) }
-      })
-  }
-  /** 点掉一条「等待授权」（人已经看过了） */
-  function ackApproval(seq) {
-    const i = approvals.findIndex((a) => String(a.seq) === String(seq))
-    if (i < 0) return false
-    approvals.splice(i, 1)
-    emitChange()
-    return true
-  }
-
-  /** 人类已经点过允许/拒绝了 → 这条就不该再挂在「等待授权」里 */
-  function decideApproval(approvalId, outcome) {
-    const id = String(approvalId || '')
-    if (!id) return null
-    // 命中的是合并窗里记下的任意一个 id（同一行可能收过好几个 approvalId）
-    const row = approvals.find((a) => a.id === id || (Array.isArray(a.ids) && a.ids.indexOf(id) >= 0))
-    if (!row) return null
-    row.outcome = String(outcome || '')
-    row.decidedAt = Date.now()
-    emitChange()
-    return row
-  }
 
   /**
    * 「会话在等你回答 / 这一轮结束了 / 正在整理上下文 / 切了计划模式」这类即时提醒。
@@ -677,12 +547,12 @@ export function createGate({
 
   /**
    * 意外异常写盘：`.dsh-my-phone/error.log`。
-   * 出现 500 时用不着猜——这里躺着一整条堆栈，还带着当时访问的地址。
+   * 记录入口和方法，不记录可能带有票据的请求地址。
    */
   function logError(err, where, req) {
     const text = [
       new Date().toISOString(),
-      `${where} ${req?.method || '-'} ${req?.url || '-'}`,
+      `${where} ${req?.method || '-'}`,
       `from=${req?.socket?.remoteAddress || '?'} ua=${String(req?.headers?.['user-agent'] || '').slice(0, 120)}`,
       String(err?.stack || err?.message || err),
       '',
@@ -895,7 +765,7 @@ export function createGate({
       const live = pairing.peekTicket()
       if (!live || !live.ticket || !sameTicket(live.ticket, ticket)) {
         logMerged('bad-ticket', `拒绝 二维码已失效 from=${from} ua=${ua.slice(0, 80)}`)
-        send(res, 410, errorPage('410', '这个二维码已经失效了（3 分钟有效、只能用一次）。请在电脑上重新打开入口页，扫最新那个。'))
+        send(res, 410, errorPage('410', '二维码已失效。请在电脑上换一个码，再扫码连接。'))
         return
       }
       // 同一台手机（同 UA）而且之前已经点过「信任这台电脑」：直接自动接上。
@@ -980,7 +850,7 @@ export function createGate({
           res,
           401,
           scanPage({
-            error: '这把钥匙闲置超过 30 天，已经自动作废了（安全起见）。重新扫一次二维码就好，设备和备注都还在。',
+            error: '超过 30 天未连接，请重新扫码。设备备注已保留。',
             device: guessDevice(ua),
             host: String(req.headers.host || ''),
           }),
@@ -992,7 +862,7 @@ export function createGate({
         res,
         401,
         scanPage({
-          error: '这台手机记住的凭据失效了（那台设备可能被删掉或撤销了），请重新扫一次二维码。',
+          error: '设备授权已失效，请重新扫码。',
           device: guessDevice(ua),
           host: String(req.headers.host || ''),
         }),
@@ -1002,7 +872,7 @@ export function createGate({
     if (!viaTicket) {
       // 页面上早就不给输码的地方了，这条通道留着只会变成暴力破解面。
       logMerged('no-ticket', `拒绝 不带二维码票据的配对请求 from=${from}`)
-      send(res, 403, errorPage('403', '这个入口只接受手机扫码，不支持手输配对码。请在电脑上点「连接」里的「生成二维码」。'))
+      send(res, 403, errorPage('403', '请在电脑上生成二维码，用手机扫码连接。'))
       return
     }
     const result = pairing.redeemTicket(postedTicket)
@@ -1084,6 +954,7 @@ export function createGate({
    * 这里开一个**最小面**的只读口：只认这台设备的凭据，只回答
    * 「我是谁、连上没有、电脑端有几台设备、最近发生了什么」，不含开关、不含别人的凭据。
    */
+  const phoneVersion = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
   async function handleState(req, res) {
     if (rejectStaleHost(req, res)) return
     const device = currentDevice(req)
@@ -1096,8 +967,10 @@ export function createGate({
     const feedNow = buildFeed()
     json(res, 200, {
       ok: true,
+      version: phoneVersion,
       device: {
         id: device.id,
+        note: device.note || '',
         label: device.label,
         trusted: Boolean(device.trustedAt),
         // 以前这里写的是 addedAt（state 里叫 createdAt），手机上永远是「—」，顺手修掉
@@ -1143,11 +1016,11 @@ export function createGate({
         send(
           res,
           403,
-          errorPage('403', `这台设备（${known.label}）还没有被信任。请重新扫一次电脑上的二维码，在手机上点「信任这台电脑」。`),
+          errorPage('403', `设备「${known.label}」未获授权，请重新扫码并确认。`),
         )
         return
       }
-      logMerged('anon-401', `未带有效凭据 → 401 cookie=${raw ? '有' : '无'} from=${req.socket.remoteAddress || '?'} path=${req.url}`)
+      logMerged('anon-401', `未带有效凭据 → 401 cookie=${raw ? '有' : '无'} from=${req.socket.remoteAddress || '?'}`)
       send(
         res,
         401,
@@ -1168,10 +1041,11 @@ export function createGate({
     try {
       target = await session.get()
     } catch (err) {
-      const reason = String(err?.message ?? err)
+      const network = Boolean(err?.code)
+      const reason = network ? '宿主网络或证书异常' : '宿主认证入口或会话交换失败'
       logPair(`转发失败 无法连接本机 DSH：${reason}`)
       note('upstream', `连不上本机 DSH：${reason}`)
-      send(res, 503, errorPage('503', `无法连接本机 DSH：${reason}`))
+      send(res, 503, errorPage('503', network ? 'network' : 'auth', req.method))
       return
     }
     const { base, authority, cookie } = target
@@ -1189,10 +1063,11 @@ export function createGate({
     headers.cookie = [cookie, ...clientCookies].join('; ')
 
     const url = new URL(base)
-    const upstream = http.request(
+    const transport = url.protocol === 'https:' ? https : http
+    const upstream = transport.request(
       {
         host: url.hostname,
-        port: url.port || 80,
+        port: url.port || undefined,
         method: req.method,
         path: req.url,
         headers,
@@ -1205,7 +1080,7 @@ export function createGate({
         // for idempotent requests instead of showing the phone a login wall.
         if (up.statusCode === 401 && !retried && req.method === 'GET') {
           up.resume()
-          session.invalidate()
+          session.invalidate(target)
           forward(req, res, true)
           return
         }
@@ -1227,7 +1102,7 @@ export function createGate({
           forward(req, res, true)
           return
         }
-        send(res, 502, errorPage('502', `上游连接失败：${err?.message ?? err}`))
+        send(res, 502, errorPage('502', 'network', req.method))
       } else {
         res.destroy()
       }
@@ -1239,11 +1114,11 @@ export function createGate({
     req.pipe(upstream)
   }
 
-  async function handleUpgrade(req, socket, head) {
+  async function handleUpgrade(req, socket, head, retried = false) {
     // 只靠 WS 活动的手机也要算「有人在用」，否则空闲看门狗会把入口收掉
-    socket.on('error', () => socket.destroy())
+    if (!retried) socket.on('error', () => socket.destroy())
     const device = currentDevice(req)
-    if (!device) {
+    if (!device || req.method !== 'GET') {
       socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
       socket.destroy()
       return
@@ -1263,33 +1138,54 @@ export function createGate({
     }
     touch()
     state.touchDevice(device.id)
-    const [host, port] = target.authority.split(':')
-    const up = net.connect(Number(port), host, () => {
-      const headers = []
-      for (let i = 0; i < req.rawHeaders.length; i += 2) {
-        const key = req.rawHeaders[i]
-        const value = req.rawHeaders[i + 1]
-        const lower = key.toLowerCase()
-        if (lower === 'host') headers.push(`Host: ${target.authority}`)
-        else if (lower === 'origin') headers.push(`Origin: ${target.base}`)
-        else if (lower === 'cookie') headers.push(`Cookie: ${target.cookie}`)
-        else headers.push(`${key}: ${value}`)
+    if (socket.destroyed) return
+    const url = new URL(target.base)
+    const transport = url.protocol === 'https:' ? https : http
+    const headers = { ...req.headers, host: target.authority, cookie: target.cookie }
+    if (headers.origin) headers.origin = target.base
+    delete headers['x-forwarded-for']
+    delete headers['x-forwarded-host']
+    delete headers['content-length']
+    delete headers['transfer-encoding']
+    const handshake = transport.request({
+      hostname: url.hostname, port: url.port || undefined, path: req.url, headers, agent: false,
+    })
+    const timer = setTimeout(() => handshake.destroy(new Error('握手超时')), 15_000)
+    const cancel = () => handshake.destroy()
+    socket.once('close', cancel)
+    function finish() {
+      clearTimeout(timer)
+      socket.off('close', cancel)
+    }
+    handshake.once('error', () => { finish(); socket.destroy() })
+    handshake.once('response', (res) => {
+      finish()
+      res.destroy()
+      if (res.statusCode === 401 && !retried && !socket.destroyed) {
+        session.invalidate(target)
+        void handleUpgrade(req, socket, head, true)
+        return
       }
-      if (!headers.some((h) => h.toLowerCase().startsWith('cookie:'))) headers.push(`Cookie: ${target.cookie}`)
-      up.write(`${req.method} ${req.url} HTTP/1.1\r\n${headers.join('\r\n')}\r\n\r\n`)
+      socket.end(`HTTP/1.1 ${res.statusCode} Upgrade Failed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`)
+    })
+    handshake.once('upgrade', (res, up, initial) => {
+      finish()
+      if (socket.destroyed) return up.destroy()
+      up.on('error', () => socket.destroy())
+      up.once('close', () => socket.destroy())
+      socket.once('close', () => up.destroy())
+      const lines = ['HTTP/1.1 101 Switching Protocols']
+      for (let i = 0; i < res.rawHeaders.length; i += 2) {
+        const name = res.rawHeaders[i]
+        if (name.toLowerCase() !== 'set-cookie') lines.push(`${name}: ${res.rawHeaders[i + 1]}`)
+      }
+      socket.write(lines.join('\r\n') + '\r\n\r\n')
+      if (initial.length) socket.write(initial)
       if (head?.length) up.write(head)
       up.pipe(socket)
       socket.pipe(up)
     })
-    // 上游不回包时两个 socket + 两个 fd 会一直挂着，握手阶段必须带超时
-    up.setTimeout(15_000, () => {
-      up.destroy()
-      socket.destroy()
-    })
-    up.on('error', () => socket.destroy())
-    up.on('close', () => socket.destroy())
-    socket.on('error', () => up.destroy())
-    socket.on('close', () => up.destroy())
+    handshake.end()
   }
 
   // Two listeners, deliberately separated:
@@ -1382,6 +1278,28 @@ export function createGate({
         return
       }
       // 手机端弹窗的只读数据（要设备凭据），必须放在下面那条「/__myphone/ 一律 404」之前
+      // Only the currently paired device may edit its own display note.
+      if (url.pathname === '/__myphone/device-note') {
+        if (rejectStaleHost(req, res)) return
+        if (req.method !== 'POST') return json(res, 405, { ok: false })
+        if (req.headers['x-myphone-phone'] !== '1' ||
+            String(req.headers['content-type']).split(';')[0].trim().toLowerCase() !== 'application/json' ||
+            (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) {
+          return json(res, 403, { ok: false })
+        }
+        let body
+        try { body = JSON.parse(await readBody(req, 1024, 8000)) }
+        catch { return json(res, 400, { ok: false }) }
+        if (!body || typeof body.note !== 'string' || Object.keys(body).length !== 1 ||
+            body.note.length > 24 || /[\x00-\x1f\x7f]/.test(body.note)) return json(res, 400, { ok: false })
+        const self = currentDevice(req)
+        if (!self || !self.trustedAt) return json(res, 401, { ok: false })
+        const updated = state.noteDevice(self.id, body.note)
+        if (!updated) return json(res, 404, { ok: false })
+        emitChange()
+        return json(res, 200, { ok: true, note: updated.note })
+      }
+
       if (url.pathname === '/__myphone/state') {
         await handleState(req, res)
         return
@@ -1481,9 +1399,9 @@ export function createGate({
         res.end(buf)
         return
       }
-      if (PWA_ICON_FILES[url.pathname]) {
+      if (PWA_FILES[url.pathname]) {
         try {
-          const bytes = fs.readFileSync(PWA_ICON_FILES[url.pathname])
+          const bytes = fs.readFileSync(PWA_FILES[url.pathname])
           res.writeHead(200, {
             'content-type': 'image/png',
             'content-length': bytes.length,

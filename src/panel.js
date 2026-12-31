@@ -19,11 +19,10 @@ const PKG_VERSION = (() => {
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 const PANEL = '/__myphone/panel'
-const ICON_PATH = new URL('../icon-transparent.png', import.meta.url)
+const ICON_PATH = new URL('../icon.png', import.meta.url)
 const ICON96_PATH = new URL('../icon-96.png', import.meta.url)
-// 悬浮球专用：按内容边界裁过的鲸尾（512x459，四边没有透明留白），
-// 这样它才能真的贴住窗口边 —— 正方形那张上下各有 ~5% 透明边，看着就是「没贴紧」。
-const ICON_FAB_PATH = new URL('../icon-tight.png', import.meta.url)
+// 悬浮球使用去掉透明留白的小图，便于贴边。
+const ICON_FAB_PATH = new URL('../icon-fab.png', import.meta.url)
 // 悬浮球脚本按 mtime 缓存：改完 widget.js 刷页面就生效，不用重启宿主
 const WIDGET_PATH = new URL('./widget.js', import.meta.url)
 let widgetCache = { text: '', mtimeMs: 0 }

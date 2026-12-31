@@ -21,6 +21,14 @@
   // 或免费隧道换了域名），手机就退回「未登录」，只能重扫二维码。
   // 这就是「同一浏览器登录变成好几个设备、还没有登录状态」的一半原因。
   var PASS_KEY = 'dsh-my-phone.pass'
+  var language = 'zh'
+  var localeKey = 'dsh-my-phone.locale'
+  try {
+    if (window.localStorage.getItem(localeKey) === 'en') language = 'en'
+  } catch (_) { /* Storage is optional. */ }
+  function bi(zh, en) {
+    return language === 'en' ? en : zh
+  }
   ;(function capturePassKey() {
     try {
       var loc = window.location
@@ -113,6 +121,92 @@
   var streamTimer = null
   var hiddenTick = 0
   var remote = null // 手机上拿到的是只读快照（/__myphone/state）
+  var phoneOffline = typeof navigator !== 'undefined' && navigator.onLine === false
+  var phoneChecking = false
+  var phoneUnreachable = false
+  function connectionText() {
+    if (phoneOffline) return bi('已离线 · 请检查手机网络', 'Offline · Check your network')
+    if (phoneChecking) return bi('正在确认连接…', 'Checking connection…')
+    if (phoneUnreachable) return bi('暂时无法连接 · 自动重试中', 'Unreachable · Retrying')
+    return bi('已连接电脑', 'Connected to your computer')
+  }
+  if (window.addEventListener) window.addEventListener('offline', function () {
+    phoneOffline = true
+    if (remote) requestRender()
+  })
+  if (window.addEventListener) window.addEventListener('online', function () {
+    phoneOffline = false
+    if (!remoteMode || !remote) return
+    phoneChecking = true
+    requestRender()
+    loadRemote()
+  })
+  // Keep visual preferences separate from the drag anchor and host styles.
+  var ballKey = 'dsh-my-phone.ball.v1'
+  var ballPrefs = { size: 100, opacity: 100, edge: true }
+  function ballValue(value, min) {
+    return Number.isFinite(value) ? Math.min(100, Math.max(min, Math.round(value))) : 100
+  }
+  try {
+    var savedBall = JSON.parse(window.localStorage.getItem(ballKey) || '{}')
+    ballPrefs.size = ballValue(savedBall.size, 70)
+    ballPrefs.opacity = ballValue(savedBall.opacity, 40)
+    ballPrefs.edge = savedBall.edge !== false
+  } catch (_) { /* optional storage */ }
+  function paintBallPrefs() {
+    if (!el || !remote || !state) return
+    el.style.scale = ballPrefs.size === 100 ? '' : String(ballPrefs.size / 100)
+    el.style.filter = ballPrefs.opacity === 100 ? '' : 'opacity(' + ballPrefs.opacity + '%)'
+    var side = state.edge
+    var shift = side === 'left' ? '-40% 0' : side === 'right' ? '40% 0' : side === 'top' ? '0 -40%' : '0 40%'
+    el.style.translate = ballPrefs.edge && !dragging ? shift : ''
+  }
+  function saveBallPrefs() {
+    paintBallPrefs()
+    try { window.localStorage.setItem(ballKey, JSON.stringify(ballPrefs)) } catch (_) {}
+  }
+  function previewTone() {
+    unlockAudio()
+    var audio = window.__dshMyPhoneAudio
+    if (audio && typeof audio.short === 'function') audio.short()
+    else showToast(bi('音效暂不可用', 'Audio unavailable'))
+  }
+  function ballSettings() {
+    function slider(key, name, min, cls) {
+      var value = h('span', { text: ballPrefs[key] + '%' })
+      var input = h('input', { class: cls, type: 'range', min: String(min), max: '100', step: '5', value: String(ballPrefs[key]), 'aria-label': name, style: 'flex:1;min-width:0;accent-color:#0b8493' })
+      input.addEventListener('input', function () {
+        ballPrefs[key] = ballValue(Number(input.value), min)
+        value.textContent = ballPrefs[key] + '%'
+        saveBallPrefs()
+      })
+      return h('label', { style: 'display:flex;align-items:center;gap:10px;min-height:44px' }, [h('span',{text:name}),input,value])
+    }
+    var edge = h('button', { type: 'button', class: 'dmp-ball-edge', style: 'min-height:44px', onclick: function () {
+      ballPrefs.edge = !ballPrefs.edge
+      saveBallPrefs()
+      updateEdge()
+    } })
+    function updateEdge() {
+      edge.textContent = bi('贴边半隐藏', 'Tuck away') + ' · ' + (ballPrefs.edge ? bi('开','On') : bi('关','Off'))
+      edge.setAttribute('aria-pressed', String(ballPrefs.edge))
+      edge.className = 'dmp-ball-edge pill ' + (ballPrefs.edge ? 'on' : 'off')
+    }
+    updateEdge()
+    return h('div', { class: 'dmp-ball-settings' }, [
+      h('h4',{text:bi('悬浮球','Floating button')}),
+      slider('size',bi('大小','Size'),70,'dmp-ball-size'),
+      slider('opacity',bi('不透明度','Opacity'),40,'dmp-ball-opacity'),
+      h('div',{style:'display:flex;gap:8px;flex-wrap:wrap'},[edge,h('button',{class:'dmp-ball-reset ghost',type:'button',style:'min-height:44px',text:bi('恢复默认','Reset appearance'),onclick:function(){
+        ballPrefs = { size: 100, opacity: 100, edge: true }
+        saveBallPrefs()
+        var box = edge.parentNode.parentNode
+        var sliders = box.querySelectorAll('.dmp-ball-size, .dmp-ball-opacity')
+        for (var i=0;i<sliders.length;i++) { sliders[i].value='100'; sliders[i].parentNode.children[2].textContent='100%' }
+        updateEdge()
+      }})])
+    ])
+  }
   var remoteMode = false // v1.8.27：确认这端只能走只读快照，别再每轮先撞一次 404
   var remoteSince = 0 // 进入只读模式的时刻（用来每分钟回探一次管理口）
   var el = null
@@ -125,6 +219,7 @@
   var panel = null
   // v1.8.19：这三个量以前只读不写声明 —— showBubble 一开跑就 `bubbleSig is not defined`，
   // 被调用方的 try/catch 吞掉，表现就是「气泡从来不弹、鼠标放上去也不弹」。
+  var bubbleIsMessage = false
   var bubbleSig = ''
   var bubbleSide = 'left'
   var bubbleTail = null
@@ -385,7 +480,46 @@ var bubbleBusyTimer = 0
     return false
   }
 
+  var leavingPage = false
+  var leaveTimer = 0
+  function resetExit() {
+    clearTimeout(leaveTimer)
+    leavingPage = false
+    backWarnAt = 0
+    if (toastEl) toastEl.style.display = 'none'
+  }
+  function leaveMobilePage() {
+    resetExit()
+    leavingPage = true
+    // 容器可能静默拒绝关闭。不要定时再后退，否则会把人带回配对页。
+    leaveTimer = setTimeout(function () {
+      if (!leavingPage) return
+      resetExit()
+      pushSentinel()
+      showToast(bi('请点浏览器的 × 关闭网页', 'Use the browser close button to exit'), 3500)
+    }, 1500)
+    try {
+      var bridge = window.WeixinJSBridge
+      if (bridge && typeof bridge.call === 'function') {
+        bridge.call('closeWindow')
+        return
+      }
+      if (window.wx && typeof window.wx.closeWindow === 'function') {
+        window.wx.closeWindow()
+        return
+      }
+      if (/MicroMessenger/i.test(navigator.userAgent || '')) return
+      // 普通浏览器不能强制关闭用户打开的标签页，不猜测历史深度。
+      window.history.back()
+    } catch (_) { /* 留在当前页时由定时器提示手动关闭 */ }
+  }
   function onBack() {
+    // 普通浏览器仍停留在同一文档时，恢复保护，不再次递归后退。
+    if (leavingPage) {
+      resetExit()
+      if (!(window.history.state && window.history.state.dmpGuard)) pushSentinel()
+      return
+    }
     // 我们自己 pop 掉的那一条（手工关面板）：只是把历史拨回原位，不算用户按了返回
     if (backExpect === 'own') {
       backExpect = ''
@@ -393,6 +527,7 @@ var bubbleBusyTimer = 0
     }
     // 1) 我们自己的面板开着：这一下只关面板
     if (panel && panel.isOpen && panel.isOpen()) {
+      backWarnAt = 0
       closingFromBack = true
       try {
         panel.close()
@@ -403,23 +538,19 @@ var bubbleBusyTimer = 0
     }
     // 2) 宿主抽屉开着：替他点收起，然后把哨兵重新压回去（否则下一按就直接走了）
     if (closeHostDrawer()) {
+      backWarnAt = 0
       pushSentinel()
       return
     }
     // 3) 全都关着：第一次只提示，3 秒内再按才真的离开
     var now = Date.now()
     if (backWarnAt && now - backWarnAt < BACK_WARN_MS) {
-      backWarnAt = 0
-      try {
-        window.history.back()
-      } catch (e) {
-        /* 没有更早的历史了，就留在原页 */
-      }
+      leaveMobilePage()
       return
     }
     backWarnAt = now
     pushSentinel()
-    showToast('再按一次返回就离开')
+    showToast(bi('再按一次返回就离开', 'Press Back again to leave'))
   }
 
   function setupBackGuard() {
@@ -435,6 +566,12 @@ var bubbleBusyTimer = 0
     window.__dshMyPhoneBack = { arm: pushSentinel, fire: onBack }
     try {
       window.addEventListener('popstate', onBack)
+      window.addEventListener('pagehide', resetExit)
+      window.addEventListener('pageshow', function (event) {
+        if (!event.persisted) return
+        resetExit()
+        if (!(window.history.state && window.history.state.dmpGuard)) pushSentinel()
+      })
     } catch (e) {
       /* 忽略 */
     }
@@ -1032,14 +1169,16 @@ var bubbleBusyTimer = 0
     // ---------- 音效设置 ----------
   // 存在 dsh-my-phone.sound.v2：{ hover, click, bubble, volume, timbre }（旧版的 on:{join,msg,approval} 不再读）
   var SOUND_KEY = 'dsh-my-phone.sound.v2'
-  var TIMBRES = [
-    ['bell', '风铃'],
-    ['kalimba', '卡林巴'],
-    ['water', '水滴'],
-    ['pop', '气泡'],
-    ['piano', '钢琴'],
-    ['violin', '小提琴'],
+  function toneChoices() {
+    return [
+    ['bell', bi('风铃', 'Chimes')],
+    ['kalimba', bi('卡林巴', 'Kalimba')],
+    ['water', bi('水滴', 'Droplet')],
+    ['pop', bi('气泡', 'Bubble')],
+    ['piano', bi('钢琴', 'Piano')],
+    ['violin', bi('小提琴', 'Violin')],
   ]
+  }
   // 三个开关：滑入滑出音 / 点击音 / 气泡音，默认全开
   var SOUND_DEFAULT = { hover: true, click: true, bubble: true, volume: 100, timbre: 'bell' }
 
@@ -1060,7 +1199,7 @@ var bubbleBusyTimer = 0
         // 老版本记的是 on:{approval,join,msg}，没这三个键就当「没设置过」= 开
       })
       if (typeof j.volume === 'number') out.volume = Math.max(0, Math.min(100, j.volume))
-      if (TIMBRES.some(function (x) { return x[0] === j.timbre })) out.timbre = j.timbre
+      if (toneChoices().some(function (x) { return x[0] === j.timbre })) out.timbre = j.timbre
     } catch (e) {
       /* 读不到就用默认 */
     }
@@ -1218,9 +1357,9 @@ var bubbleBusyTimer = 0
 
     var seg = h('div', { class: 'seg' })
     ;[
-      ['hover', '滑入滑出音', 2],
-      ['click', '点击音', 2],
-      ['bubble', '气泡音', 0],
+      ['hover', bi('滑入滑出音', 'Hover sounds'), 2],
+      ['click', bi('点击音', 'Click sounds'), 2],
+      ['bubble', bi('气泡音', 'Notification sounds'), 0],
     ].forEach(function (kv) {
       seg.appendChild(
         h('button', {
@@ -1261,14 +1400,14 @@ var bubbleBusyTimer = 0
     var pickEl = timbreRow(s)
     out.push(
       h('div', { class: 'row', style: 'display:flex;align-items:center;gap:8px' }, [
-        h('div', { style: 'font-size:12.5px;color:#43606f;flex:0 0 auto', text: '音色' }),
+        h('div', { style: 'font-size:12.5px;color:#43606f;flex:0 0 auto', text: bi('音色', 'Tone') }),
         pickEl,
-        h('div', { style: 'font-size:12.5px;color:#43606f;flex:0 0 auto;margin-left:4px', text: '音量' }),
+        h('div', { style: 'font-size:12.5px;color:#43606f;flex:0 0 auto;margin-left:4px', text: bi('音量', 'Volume') }),
         vol,
         volTxt,
       ]),
     )
-    out.push(h('div', { class: 'dmp-hint', text: '只是提示音，不影响连接。第一次点过页面之后才会有声音（浏览器要求）。' }))
+    out.push(h('div', { class: 'dmp-hint', text: bi('首次点击页面后可播放提示音。', 'Tap the page once to enable sounds.') }))
     return out
   }
 
@@ -1297,14 +1436,14 @@ var bubbleBusyTimer = 0
     var list = h('div', { class: 'picklist' })
     var open = false
     var label = function (id) {
-      for (var i = 0; i < TIMBRES.length; i += 1) if (TIMBRES[i][0] === id) return TIMBRES[i][1]
-      return '卡林巴'
+      for (var i = 0; i < toneChoices().length; i += 1) if (toneChoices()[i][0] === id) return toneChoices()[i][1]
+      return bi('卡林巴', 'Kalimba')
     }
     var paint = function () {
       var cur = sound().timbre
       btn.textContent = label(cur) + '  ▾'
       list.textContent = ''
-      TIMBRES.forEach(function (kv) {
+      toneChoices().forEach(function (kv) {
         list.appendChild(
           h('button', {
             class: 'pickopt' + (kv[0] === cur ? ' on' : ''),
@@ -1313,6 +1452,7 @@ var bubbleBusyTimer = 0
               ev.stopPropagation()
               var n = sound()
               n.timbre = kv[0]
+              if (remote) setTimeout(previewTone, 0)
               saveSound(n)
               open = false
               list.style.display = 'none'
@@ -1333,7 +1473,7 @@ var bubbleBusyTimer = 0
       // 下拉在面板下半部分时朝上展，不然被面板底边切掉
       if (open) {
         var rb = btn.getBoundingClientRect()
-        var need = 46 * TIMBRES.length + 12
+        var need = 46 * toneChoices().length + 12
         list.className = 'picklist' + (rb.bottom + need > window.innerHeight - 12 ? ' up' : '')
       } else {
         list.className = 'picklist'
@@ -1440,14 +1580,14 @@ var bubbleBusyTimer = 0
 
   function summary() {
     // v1.8.30：手机端 data 为 null，快照在 remote
-    if (!data && !remote) return '手机连 DSH · 点一下扫码'
+    if (!data && !remote) return bi('手机连 DSH · 点一下扫码', 'Tap to pair your phone with DSH')
     var feed = feedItems()
     for (var i = 0; i < feed.length; i++) {
       var it = feed[i]
       if (it && it.pending && it.text) return it.title ? it.title + '：' + it.text : it.text
     }
     for (var j = 0; j < feed.length; j++) if (feed[j] && feed[j].text) return feed[j].text
-    return '手机连 DSH · 点一下扫码'
+    return bi('手机连 DSH · 点一下扫码', 'Tap to pair your phone with DSH')
   }
 
   // 气泡内容按「原来那套信笺」取：等授权 / 新连接 / 默认
@@ -1486,25 +1626,25 @@ var bubbleBusyTimer = 0
     if (appr.length > 1) {
       var first = appr[appr.length - 1]
       return {
-        tag: '等授权',
+        tag: bi('等授权', 'Approval needed'),
         tagColor: '#B8790A',
         lv: 0,
-        meta: appr.length + ' 条',
+        meta: appr.length + bi(' 条', ' entries'),
         main: [{ t: String(first.text || '正在请求授权...') }],
-        sign: '还有 ' + (appr.length - 1) + ' 条 · 点开消息看',
+        sign: bi('还有 ', '') + (appr.length - 1) + bi(' 条 · 点开消息看', ' more · View messages'),
       }
     }
     if (appr.length === 1) {
       var one = appr[0]
       var who = String(one.name || '').trim()
-      var body = String(one.text || '正在请求授权...')
+      var body = String(one.text || bi('正在请求授权...', 'Requesting approval…'))
       // v1.8.38：统一走 nameSpans —— 名字只念一遍，且【】内那段上色
       return {
-        tag: '等授权',
+        tag: bi('等授权', 'Approval needed'),
         tagColor: '#B8790A',
         lv: 0,
         main: nameSpans(body, who, '#B8790A'),
-        sign: '点一下看详情 · 在 DSH 里批准或拒绝',
+        sign: bi('请在 DSH 中处理授权', 'Review the request in DSH'),
       }
     }
     // 授权都排完了，才轮到「有人连进来」这种纯通知（只报还没点掉的）
@@ -1512,26 +1652,26 @@ var bubbleBusyTimer = 0
     var last = notices[notices.length - 1]
     if (last && last.label) {
       return {
-        tag: '新连接',
+        tag: bi('新连接', 'New connection'),
         tagColor: '#1a6fe0',
         lv: 2,
         meta: hhmm(last.at),
         main: [{ t: last.label + '刚连进来' }],
-        sign: '高级页·已配对设备里可断开',
+        sign: bi('高级页·已配对设备里可断开', 'Disconnect in Advanced › Paired devices'),
       }
     }
     var u = Number((base && base.unread) || 0)
     if (u > 0) {
       return {
-        tag: '新连接',
+        tag: bi('新连接', 'New connection'),
         tagColor: '#1a6fe0',
         lv: 2,
-        meta: u + ' 台',
+        meta: u + bi(' 台', ' devices'),
         main: [{ t: '有 ' + u + ' 台设备刚连进来' }],
-        sign: '高级页·已配对设备里可断开',
+        sign: bi('高级页·已配对设备里可断开', 'Disconnect in Advanced › Paired devices'),
       }
     }
-    return { tag: '手机连接', main: [{ t: '点一下 · 手机扫码连 DSH' }] }
+    return { tag: bi('手机连接', 'Phone connection'), main: [{ t: bi('点一下 · 手机扫码连 DSH', 'Tap to pair your phone with DSH') }] }
   }
 
   // 气泡标签按**事件种类**给，别只按级别给（v1.8.23）。
@@ -1541,41 +1681,42 @@ var bubbleBusyTimer = 0
   // 用户一眼看过去就以为「你在让我决定什么？」。这里改成先认 kind，
   // 认不出才退回级别文案。
   var KIND_TAG = {
-    join: '新连接',
-    tunneloutage: '外网连接异常',
-    autooff: '入口自动关闭',
-    entry: '入口变更',
-    turnfail: '这一轮失败',
+    join: ['新连接', 'New connection'],
+    tunneloutage: ['外网连接异常', 'Remote connection issue'],
+    autooff: ['入口自动关闭', 'Access turned off automatically'],
+    entry: ['入口变更', 'Access changed'],
+    turnfail: ['这一轮失败', 'Turn failed'],
     // v1.8.40：`turnstop` = 这一轮被你（或宿主）中止了。跟「失败」分开，
     // 而且只进技术动态、不弹气泡。
-    turnstop: '已停止',
+    turnstop: ['已停止', 'Stopped'],
     // retry 现在只有一种含义了：「xx 的一次尝试没成功，正在重试」。
     // 原来同一个 kind 底下还有「重试后已恢复正常」，那种「其实没事了」的消息
     // 弹出来只会让人白紧张一次，已经不再产生（v1.8.24），标签也就可以说清。
-    retry: '正在重试',
-    model: '模型不可用',
-    longrun: '跑得有点久',
-    ctx: '上下文用量',
-    turnok: '一轮完成',
-    approval: '等授权',
-    question: '等你回答',
-    compaction: '整理上下文',
-    error: '出错了',
-    mode: '模式切换',
-    plan: '会话切换',
-    session: '新会话',
-    device: '设备变动',
-    tool: '正在用工具',
-    client: '界面自检',
-    pair: '配对',
-    upstream: '上游不通',
+    retry: ['正在重试', 'Retrying'],
+    model: ['模型不可用', 'Model unavailable'],
+    longrun: ['跑得有点久', 'Taking longer than usual'],
+    ctx: ['上下文用量', 'Context usage'],
+    turnok: ['一轮完成', 'Turn complete'],
+    approval: ['等授权', 'Approval needed'],
+    question: ['等你回答', 'Reply needed'],
+    compaction: ['整理上下文', 'Compacting context'],
+    error: ['出错了', 'Error'],
+    mode: ['模式切换', 'Mode changed'],
+    plan: ['会话切换', 'Session changed'],
+    session: ['新会话', 'New session'],
+    device: ['设备变动', 'Device update'],
+    tool: ['正在用工具', 'Using a tool'],
+    client: ['界面自检', 'Interface check'],
+    pair: ['配对', 'Pairing'],
+    upstream: ['上游不通', 'DSH unreachable'],
   }
 
   // 日志里也用它把 kind 翻成人话（排查日志原来直接印 `tool` / `approval`
   // 这种英文单词，跟旁边那句中文描述对不上，看着像两条不同的东西）
   function kindLabel(kind) {
     var k = String(kind || '')
-    return Object.prototype.hasOwnProperty.call(KIND_TAG, k) ? KIND_TAG[k] : k || '事件'
+    if (!Object.prototype.hasOwnProperty.call(KIND_TAG, k)) return k || bi('事件', 'Event')
+    return bi(KIND_TAG[k][0], KIND_TAG[k][1])
   }
 
   // 这些事件**只进消息列表和日志，不弹气泡、不响音**（v1.8.24）。
@@ -1595,10 +1736,10 @@ var bubbleBusyTimer = 0
     var lv = Number(it && it.level)
     if (lv !== 0 && lv !== 1) lv = 2
     var kind = String((it && it.kind) || '')
-    var known = Object.prototype.hasOwnProperty.call(KIND_TAG, kind) ? KIND_TAG[kind] : ''
+    var known = Object.prototype.hasOwnProperty.call(KIND_TAG, kind) ? kindLabel(kind) : ''
     var tag = it && it.pending
-      ? '等授权'
-      : known || (lv === 0 ? '要你决定' : lv === 1 ? '值得留意' : it && it.tech ? '技术动态' : '新消息')
+      ? bi('等授权', 'Approval needed')
+      : known || (lv === 0 ? bi('要你决定', 'Action needed') : lv === 1 ? bi('值得留意', 'Heads up') : it && it.tech ? bi('技术动态', 'Technical update') : bi('新消息', 'New message'))
     // v1.8.38：与消息卡的三级配色对齐（P0 金 / P1 红 / P2 灰）
     var color = lv === 0 ? '#B8790A' : lv === 1 ? '#CF3B2B' : '#7A8B98'
     // v1.8.38：改成「拆一次、只念一遍」—— 统一交给 nameSpans
@@ -1611,7 +1752,7 @@ var bubbleBusyTimer = 0
       lv: lv,
       meta: hhmm(it && it.at),
       main: main,
-      sign: it && it.pending ? '点开消息看详情 · 在 DSH 里批准或拒绝' : '点球打开「消息/日志」页',
+      sign: it && it.pending ? bi('请在 DSH 中处理授权', 'Review the request in DSH') : bi('查看消息', 'View messages'),
     }
   }
 
@@ -1657,6 +1798,7 @@ var bubbleBusyTimer = 0
   function showBubble(ms, card) {
     if (!bubble) return
     if (!card) card = bubbleCard()
+    bubbleIsMessage = card.tag !== bi('手机连接', 'Phone connection')
     var sig = JSON.stringify(card)
     var already = bubble.style.opacity === '1'
     if (sig === bubbleSig && already) {
@@ -1721,10 +1863,11 @@ var bubbleBusyTimer = 0
       bubble.appendChild(sign)
     }
     placeBubble()
-    if (!already) {
-      bubble.style.opacity = '1'
-      bubble.style.transform = 'translateY(0)'
-    }
+    // cssText resets visibility even when replacing a visible message.
+    bubble.style.pointerEvents = 'auto'
+    bubble.style.cursor = 'pointer'
+    bubble.style.opacity = '1'
+    bubble.style.transform = 'translateY(0)'
     clearTimeout(bubbleTimer)
     if (ms !== 0) bubbleTimer = setTimeout(hideBubble, ms == null ? 4500 : ms)
   }
@@ -1792,7 +1935,7 @@ var bubbleBusyTimer = 0
           level: 0,
           pending: true,
           name: a.name,
-          text: String(a.text || '正在请求授权...'),
+          text: String(a.text || bi('正在请求授权...', 'Requesting approval…')),
         })
       }
       var nts = base && Array.isArray(base.notices) ? base.notices : []
@@ -1805,7 +1948,7 @@ var bubbleBusyTimer = 0
           kind: 'join',
           level: 2,
           pending: false,
-          text: n.label + '刚连进来',
+          text: n.label + bi('刚连进来', ' just connected'),
         })
       }
     }
@@ -1906,12 +2049,18 @@ var bubbleBusyTimer = 0
       fresh.push(c)
     }
     if (!fresh.length) return
+    enqueueBubbles(fresh, now)
+    pumpBubble()
+  }
+
+  function enqueueBubbles(fresh, now) {
     // 已经排着的不重复入队
     var inQueue = {}
     for (var q = 0; q < bubbleQueue.length; q++) inQueue[bubbleQueue[q].key] = true
     var chimeLv = -1
     for (var m = 0; m < fresh.length; m++) {
       if (inQueue[fresh[m].key]) continue
+      inQueue[fresh[m].key] = true
       bubbleQueue.push(fresh[m])
       // v1.8.45：同一批只响**一次**，而且按这批里最紧急的那条来响。
       // 以前是一批里每条各响一次（最多 3 次）：一轮跑完时「跑得有点久」P1 三声 +
@@ -1933,11 +2082,12 @@ var bubbleBusyTimer = 0
         if (gone) playedKeys[gone.key] = now
       }
     }
-    pumpBubble()
   }
 
   function hideBubble() {
     if (!bubble) return
+    clearTimeout(bubbleTimer)
+    bubble.style.pointerEvents = 'none'
     bubbleSig = ''
     bubble.style.opacity = '0'
   }
@@ -1967,6 +2117,7 @@ var bubbleBusyTimer = 0
             loadRemote()
             return
           }
+          remoteRequest++
           remote = null // 管理口又能连上了：回到本地可写模式
           remoteMode = false
           data = json
@@ -1983,14 +2134,58 @@ var bubbleBusyTimer = 0
   }
 
   // 手机上管理口（127.0.0.1）够不着：退到只读快照，至少能看「连没连上 / 共几台 / 消息」
+  var remoteRequest = 0
+  var remotePending = false
+  // A slow response is still useful. Ignore duplicate ticks, not the response.
   function loadRemote() {
+    if (remotePending) return
+    remotePending = true
+    var received = false
+    function failed() {
+      if (!remote || remote.denied) return
+      phoneChecking = false
+      phoneUnreachable = true
+      if (panel && panel.isOpen()) panel.render()
+    }
+    var request = ++remoteRequest
+    var controller = typeof AbortController === 'function' ? new AbortController() : null
+    var deadline = setTimeout(function () {
+      if (request !== remoteRequest) return
+      remoteRequest++
+      failed()
+      remotePending = false
+      clearTimeout(deadline)
+      if (controller) controller.abort()
+    }, 15000)
+    function release() {
+      clearTimeout(deadline)
+      if (request !== remoteRequest) return
+      remotePending = false
+      if (!received) failed()
+    }
     try {
-      fetch('/__myphone/state', { credentials: 'same-origin' })
+      fetch('/__myphone/state', { credentials: 'same-origin', cache: 'no-store', signal: controller ? controller.signal : undefined })
         .then(function (r) {
+          if (request !== remoteRequest) return null
+          if (r && (r.status === 401 || r.status === 403)) {
+            received = true; phoneUnreachable = false; phoneChecking = false
+            remote = { denied: true }
+            data = null
+            remoteMode = true
+            remoteSince = Date.now()
+            bubbleQueue.length = 0
+            bubbleSeeded = false
+            playedKeys = {}
+            hideBubble()
+            paint()
+            if (panel && panel.isOpen()) panel.render()
+            return null
+          }
           return r && r.ok ? r.json() : null
         })
         .then(function (json) {
-          if (!json || !json.device) return
+          if (request !== remoteRequest || !json || !json.device) return
+          received = true; phoneUnreachable = false; phoneChecking = false
           remote = json
           data = null
           // 拿到只读快照 = 这端就是手机：下一轮直接打这儿，不再先去撞管理口的 404
@@ -2010,17 +2205,20 @@ var bubbleBusyTimer = 0
           // v1.8.29：只读快照也要刷红点。原来只 render 面板，悬浮球上的点
           // 永远停在上一次本地快照的数字上（手机端根本收不到本地快照）。
           paint()
+          autoBubble()
           if (panel && panel.isOpen()) panel.render()
         })
         .catch(function () {
           /* 连只读口都拿不到：多半是凭据失效，面板会提示重新扫码 */
         })
+        .then(release, release)
     } catch (e) {
-      /* 忽略 */
+      release()
     }
   }
 
   function paint() {
+    if (remote && !remote.denied) paintBallPrefs()
     // v1.8.62：每次快照刷新顺手把「抽屉开着没」核对一遍（6 秒一次，成本可忽略），
     // 否则用户从宿主别处打开抽屉时球不会让开。
     try {
@@ -2167,8 +2365,10 @@ var bubbleBusyTimer = 0
 
   // 只开 DOM 面板：不碰 React（React 那套在这个宿主里会被清掉，专门留给对比截图用）
   function openPanelDomOnly() {
+    clearTimeout(hoverTimer)
+    var activity = bubble && bubble.style.opacity === '1' && bubbleIsMessage
     if (!panel) panel = createPanel()
-    panel.open()
+    panel.open(activity ? 'feed' : 'connect')
   }
 
   // ---------- 球 ----------
@@ -2247,7 +2447,11 @@ var bubbleBusyTimer = 0
     el.id = 'dsh-my-phone-widget'
     el.setAttribute('role', 'button')
     el.setAttribute('tabindex', '0')
-    el.setAttribute('aria-label', '手机扫码连接 DSH')
+    el.addEventListener('pointerdown', function () { if (remote) el.style.translate = '' })
+    ;['pointerup','pointercancel','lostpointercapture'].forEach(function (event) {
+      el.addEventListener(event, function () { setTimeout(paintBallPrefs, 0) })
+    })
+    el.setAttribute('aria-label', bi('手机扫码连接 DSH', 'Scan to connect to DSH'))
     el.style.cssText = [
       'position:fixed',
       'z-index:2147483646',
@@ -2295,6 +2499,12 @@ var bubbleBusyTimer = 0
     bubble.className = 'dmp-w-bubble'
     bubble.style.opacity = '0'
     document.documentElement.appendChild(bubble)
+    bubble.addEventListener('click', function (ev) {
+      clearTimeout(hoverTimer)
+      clearTimeout(bubbleTimer)
+      if (ev.stopImmediatePropagation) ev.stopImmediatePropagation()
+      hideBubble()
+    }, true)
 
     el.addEventListener('pointerdown', function (ev) {
       unlockAudio()
@@ -2322,7 +2532,7 @@ var bubbleBusyTimer = 0
       playHover('out')
       el.classList.remove('dmp-w-hover')
       clearTimeout(hoverTimer)
-      if (bubble && bubble.style.opacity === '1') hideBubble()
+      if (!bubbleIsMessage && bubble && bubble.style.opacity === '1') hideBubble()
     })
     el.addEventListener('click', function () {
       if (suppressClick) {
@@ -2352,7 +2562,7 @@ var bubbleBusyTimer = 0
       syncViewportVar()
       applyPos()
       placeBubble()
-      if (panel && panel.isOpen && panel.isOpen()) render()
+      if (panel && panel.isOpen && panel.isOpen()) panel.render()
     }
     // 微信 XWEB 恢复竖屏时 innerHeight/宽度常常晚一两拍才更新，
     // 事件到来那一刻读到的还是旧值，所以再补两次延迟重算（不轮询，只补这几下）。
@@ -2467,6 +2677,12 @@ var bubbleBusyTimer = 0
     var st = document.createElement('style')
     st.id = 'dmp-w-css'
     st.textContent = [
+      '#dmp-panel .dmp-diagnostics{display:inline-flex;align-items:center;min-height:44px;color:#075d75;text-decoration:underline;text-underline-offset:3px}',
+      '#dmp-panel .dmp-connectivity{font-weight:600;color:#264d60;overflow-wrap:anywhere}',
+      'html.dmp-mobile #dmp-panel .dmp-head button,html.dmp-mobile #dmp-panel .dmp-tab,html.dmp-mobile #dmp-panel .dmp-orient button{min-height:44px!important;min-width:44px!important}',
+      'html.dmp-mobile #dmp-panel .meta,html.dmp-mobile #dmp-panel .dmp-hint{color:#465f71;font-size:13px}',
+      'html.dmp-mobile #dmp-panel .dmp-q{position:relative;cursor:pointer}html.dmp-mobile #dmp-panel .dmp-q:after{content:"";position:absolute;inset:-11px}',
+      'html.dmp-mobile #dmp-panel input[type=range]{min-height:40px}html.dmp-mobile #dmp-panel .seg{flex-wrap:wrap}',
       '#dsh-my-phone-widget{transition:transform .34s cubic-bezier(.34,1.56,.64,1),filter .18s ease,opacity .3s ease}',
       '#dsh-my-phone-widget.dmp-w-hover{transform:translateY(-8px) scale(1.06);filter:drop-shadow(0 14px 24px rgba(8,38,56,.34))}',
       '#dsh-my-phone-widget:active{transform:scale(.93);transition-duration:.12s}',
@@ -2488,7 +2704,8 @@ var bubbleBusyTimer = 0
       '  box-shadow:0 26px 70px rgba(6,20,32,.38);font:13.5px/1.6 system-ui,-apple-system,"PingFang SC",sans-serif}',
       '#dmp-panel .dmp-head{display:flex;align-items:center;gap:10px;padding:14px 16px 10px;background:#fff;border-bottom:1px solid #e3eef4}',
       '#dmp-panel .dmp-head img{width:30px;height:27px;object-fit:contain}',
-      '#dmp-panel .dmp-title{flex:1;font-size:15.5px;font-weight:800;letter-spacing:.2px}',
+      '#dmp-panel .dmp-title{min-width:0;font-weight:800}',
+      '#dmp-panel .dmp-head .dmp-x{margin-left:auto;flex:none}',
       '#dmp-panel .dmp-x{border:0;background:#eef5f9;color:#4a5f70;width:28px;height:28px;border-radius:999px;cursor:pointer;font-size:15px;line-height:1}',
       '@media (hover:hover){ #dmp-panel .dmp-x:hover{background:#e0eef5} }',
       // v1.8.25：三个页签平分整行（flex:1），不再按文字长短各占一块、右边留空
@@ -2511,8 +2728,6 @@ var bubbleBusyTimer = 0
       '  display:flex;align-items:center;justify-content:center;padding:9px;position:relative}',
       '#dmp-panel .dmp-qr svg{width:100%;height:100%;display:block}',
       '#dmp-panel .dmp-qr.dead{filter:grayscale(1) opacity(.42)}',
-      '#dmp-panel .dmp-dead{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;',
-      '  font:800 15px/1 inherit;color:#c0271b;background:rgba(255,255,255,.72);border-radius:16px;letter-spacing:2px}',
       '#dmp-panel .dmp-empty{color:#7b8fa1;font-size:12.5px;text-align:center;padding:56px 10px}',
       '#dmp-panel .dmp-ttl{margin:8px 0 0;max-width:252px;text-align:center;font:700 12px/1.5 ui-monospace,Menlo,monospace;color:#0a7a4b;font-variant-numeric:tabular-nums}',
       '#dmp-panel .dmp-ttl.dead{color:#c0271b}',
@@ -2672,7 +2887,6 @@ var bubbleBusyTimer = 0
       '#dmp-panel .seg button{display:inline-flex;align-items:center;justify-content:center;height:30px;min-width:44px;border:1px solid #d8e7ee;background:#fff;color:#43606f;font:700 12px/1 system-ui;padding:0 11px;border-radius:9px;cursor:pointer;transition:background .14s ease,border-color .14s ease,color .14s ease,transform .1s ease}',
       '#dmp-panel .seg button:active{transform:scale(.97)}',
       '#dmp-panel .seg button.on{background:#e4f6fa;border-color:#a8d9e5;color:#0a5f75}',
-      '#dmp-panel .foot{padding:10px 16px;background:#fff;border-top:1px solid #e3eef4;font-size:11px;color:#7b8fa1;text-align:center}',
       // v1.8.57：返回键误触提示。跟面板同层（都是 2147483647），居中靠下，
       // 2.5 秒自己淡出；不挡任何点击（pointer-events:none）。
       '.dmp-toast{position:fixed;left:50%;bottom:calc(28px + env(safe-area-inset-bottom,0px));z-index:2147483647;',
@@ -2753,15 +2967,39 @@ var bubbleBusyTimer = 0
     var back = h('div', { class: 'dmp-back', onclick: close })
     var body = h('div', { class: 'dmp-body' })
     var tabsBar = h('div', { class: 'dmp-tabs' })
+    var heading = h('div', { class: 'dmp-title' })
+    var dismiss = h('button', { class: 'dmp-x', text: '×', onclick: close })
+    var toggleLanguage = h('button', {
+      class: 'dmp-lang', type: 'button',
+      style: 'flex:none;min-width:40px;min-height:34px;border:1px solid #aed8df;border-radius:10px;background:#eefafd;color:#075a70;font-size:14px;font-weight:600;cursor:pointer',
+      onclick: function () {
+        language = bi('en', 'zh')
+        try { window.localStorage.setItem(localeKey, language) } catch (_) { /* in memory only */ }
+        hideInfo()
+        updateHeader()
+        render()
+      },
+    })
+    function updateHeader() {
+      root.setAttribute('lang', language === 'zh' ? 'zh-CN' : 'en')
+      heading.textContent = bi('手机连接', 'Phone connection')
+      heading.style.minWidth = '0'
+      heading.style.overflowWrap = 'anywhere'
+      toggleLanguage.textContent = bi('EN', '中')
+      toggleLanguage.title = bi('切换到英文', 'Switch to Chinese')
+      toggleLanguage.setAttribute('aria-label', toggleLanguage.title)
+      dismiss.title = bi('关闭', 'Close')
+      dismiss.setAttribute('aria-label', dismiss.title)
+      if (el) el.setAttribute('aria-label', bi('手机扫码连接 DSH', 'Scan to connect to DSH'))
+    }
+    updateHeader()
     var card = h('div', { class: 'dmp-card' }, [
       h('div', { class: 'dmp-head' }, [
         h('img', { src: ICON, alt: '' }),
-        h('div', { class: 'dmp-title', text: '手机连到这台电脑' }),
-        h('button', { class: 'dmp-x', text: '×', title: '关闭', onclick: close }),
+        heading, toggleLanguage, dismiss,
       ]),
       tabsBar,
       body,
-      h('div', { class: 'foot', text: 'DSH My Phone · 管理口只在本机可用' }),
     ])
     root.appendChild(back)
     root.appendChild(card)
@@ -2788,17 +3026,18 @@ var bubbleBusyTimer = 0
     function onKey(ev) {
       if (ev.key === 'Escape') close()
     }
-    function open() {
+    function open(initialTab) {
+      resetExit()
       hideBubble()
       hideInfo()
       root.style.display = 'flex'
-      tab = 'connect'
-      qrAutoAt = 0
+      tab = initialTab === 'feed' ? 'feed' : 'connect'
       render()
       // 打开时如果手里那张已经过期（或压根没有），自动补一张；页面开着期间不再自动轮换
       try {
         var exp = data && data.ticketExpiresAt ? Number(data.ticketExpiresAt) : 0
-        if (!exp || exp <= Date.now()) post('ticket', {})
+        if (tab === 'connect' && !remote && data && qrSides().length && (!exp || exp <= Date.now()) &&
+            !(data.deviceList || []).some(function (device) { return device.trusted })) post('ticket', {})
       } catch (e) {
         /* 忽略 */
       }
@@ -2858,9 +3097,9 @@ var bubbleBusyTimer = 0
       tabsBar.textContent = ''
       // v1.8.25：三个页签把一整行占满（各占 1/3），「连接」放正中间 ——
       // 它是最常点的那个，居中比靠左更好按；打开面板默认就落在「连接」。
-      tabsBar.appendChild(tabBtn('feed', '消息/日志'))
-      tabsBar.appendChild(tabBtn('connect', '连接'))
-      tabsBar.appendChild(tabBtn('advanced', '高级'))
+      tabsBar.appendChild(tabBtn('feed', bi('消息/日志', 'Activity')))
+      tabsBar.appendChild(tabBtn('connect', bi('连接', 'Connect')))
+      tabsBar.appendChild(tabBtn('advanced', bi('高级', 'Advanced')))
     }
 
     // ---- v1.8.34：「连接」页两张二维码卡片（局域网 / 外出）--------------------
@@ -2890,14 +3129,14 @@ var bubbleBusyTimer = 0
     }
     // 适用条件（短句），放在标题下面一行
     function sideNote(side) {
-      if (side === 'lan') return '只有手机和电脑在同一个网络才能连接'
-      return '任何时间都能连接（速度低于局域网）'
+      if (side === 'lan') return bi('手机和电脑需在同一网络', 'Use the same network on both devices.')
+      return bi('可跨网络连接，由 Cloudflare 中继', 'Works across networks via Cloudflare.')
     }
     // 倒计时单独成行：m:ss 后失效
     function leftText(left) {
       var mm = Math.floor(left / 60000)
       var ss = Math.floor((left % 60000) / 1000)
-      return mm + ':' + (ss < 10 ? '0' + ss : ss) + ' 后失效'
+      return mm + ':' + (ss < 10 ? '0' + ss : ss) + bi(' 后失效', ' remaining')
     }
     function ttlLeft() {
       return data && data.ticketExpiresAt ? Math.max(0, data.ticketExpiresAt - Date.now()) : 0
@@ -2905,8 +3144,9 @@ var bubbleBusyTimer = 0
     // 「复制」不照抄屏幕上那串旧地址：先回读一次快照，票还在就复制最新地址，
     // 票过期就先换一张再复制（点它的人要的是「现在能用的」）。
     function copyFreshPair(side, btn) {
-      var old = btn ? String(btn.textContent || '复制') : ''
+      var old = btn ? String(btn.textContent || bi('复制', 'Copy')) : ''
       function say(t) {
+        if (btn && !document.contains(btn)) return showToast(t)
         if (!btn) return
         btn.textContent = t
         setTimeout(function () {
@@ -2928,45 +3168,44 @@ var bubbleBusyTimer = 0
             var exp = Number(json.ticketExpiresAt || 0)
             var u = side === 'lan' ? json.lanPairUrl || json.lanUrl : json.pairUrl
             if (exp > Date.now() && u) {
-              copyText(String(u))
-              if (btn) btn.disabled = false
-              say('已复制')
-              if (panel) panel.render()
-              return
+              return copyText(String(u)).then(function (ok) {
+                if (btn) btn.disabled = false
+                if (panel) panel.render()
+                say(ok ? bi('已复制', 'Copied') : bi('复制失败', 'Copy failed'))
+              })
             }
           }
           post('ticket', {}, function (nj) {
             var u2 = nj ? (side === 'lan' ? nj.lanPairUrl || nj.lanUrl : nj.pairUrl) : ''
-            if (u2) copyText(String(u2))
             if (btn) btn.disabled = false
-            say(u2 ? '已换新并复制' : '换票失败')
+            if (!u2) return say(bi('生成失败', 'Could not create link'))
+            copyText(String(u2)).then(function (ok) { say(ok ? bi('已复制新链接', 'New link copied') : bi('复制失败', 'Copy failed')) })
           })
         })
         .catch(function () {
           if (btn) btn.disabled = false
-          say('复制失败')
+          say(bi('复制失败', 'Copy failed'))
         })
     }
     // 一张卡：二维码 + 倒计时。过期就变灰并盖「已失效」
     function qrCard(side) {
       var svg = qrSvgOf(side)
       var left = ttlLeft()
-      var dead = !svg || left <= 0
-      var box = h('div', { class: 'dmp-qr' + (dead && svg ? ' dead' : '') })
-      if (svg) box.innerHTML = svg
-      else {
-        box.appendChild(
-          h('div', {
-            class: 'dmp-empty',
-            text: side === 'lan' ? '局域网二维码还没起来\n先确认「局域网访问」是开着的' : '还没有二维码\n点下面的按钮生成',
-          }),
-        )
+      var paired = (data.deviceList || []).filter(function (d) { return d.trusted })
+      if (!svg || (left <= 0 && paired.length)) {
+        if (!paired.length) return h('div', { class: 'dmp-empty', text: bi('暂无二维码', 'No QR code yet') })
+        var last = paired.slice().sort(function (a,b) { return (b.lastSeen || 0) - (a.lastSeen || 0) })[0]
+        return h('div',{class:'dmp-paired',style:'text-align:center;padding:20px 12px;border:1px solid #b6e5db;border-radius:16px;background:#eefbf7;overflow-wrap:anywhere'},[
+          h('div',{style:'font-size:18px;font-weight:700;color:#086753',text:bi('✓ 已配对设备 · ','✓ Paired devices · ') + paired.length}),
+          h('p',{text:(last.note || last.label || bi('设备','Device')) + (last.lastSeen ? bi(' · 最近访问 ',' · Last seen ') + hhmm(last.lastSeen) : '')}),
+          h('div',{class:'dmp-hint',text:bi('如需添加设备，请生成新的二维码。','Create a new QR code to pair another device.')})])
       }
-      if (svg && left <= 0) box.appendChild(h('div', { class: 'dmp-dead', text: '已失效' }))
+      var box = h('div', { class: 'dmp-qr' + (left <= 0 ? ' dead' : '') })
+      box.innerHTML = svg
       var cap = h('p', {
         class: 'dmp-ttl' + (left <= 0 ? ' dead' : ''),
         'data-side': side,
-        text: left > 0 ? leftText(left) : '已失效 · 点下面换一张',
+        text: left > 0 ? leftText(left) : bi('二维码已失效', 'QR code expired'),
       })
       return h('div', { class: 'dmp-qrcard ' + side }, [box, cap])
     }
@@ -2985,8 +3224,8 @@ var bubbleBusyTimer = 0
       var cur = curSide()
       var seg = h('div', { class: 'seg side' })
       ;[
-        ['lan', '局域网连接'],
-        ['tun', '外出连接'],
+        ['lan', bi('局域网连接', 'Local network')],
+        ['tun', bi('外出连接', 'Remote access')],
       ].forEach(function (kv) {
         if (list.indexOf(kv[0]) < 0) return
         seg.appendChild(
@@ -3011,11 +3250,11 @@ var bubbleBusyTimer = 0
     // 两个连接都关着：不给一张假码，直接把人送去高级页开
     function noneOpenPane() {
       return [
-        h('p', { class: 'dmp-lead dmp-center', text: '两个连接都关着，手机进不来' }),
-        h('p', { class: 'dmp-hint dmp-center', text: '「局域网访问」和「外网访问」至少开一个，才会生成二维码。' }),
+        h('p', { class: 'dmp-lead dmp-center', text: bi('未开启访问', 'Access is off') }),
+        h('p', { class: 'dmp-hint dmp-center', text: bi('请开启局域网或外网访问。', 'Enable local or remote access.') }),
         h('button', {
           class: 'primary',
-          text: '去高级页打开',
+          text: bi('前往高级设置', 'Open advanced settings'),
           onclick: function () {
             tab = 'advanced'
             render()
@@ -3061,8 +3300,8 @@ var bubbleBusyTimer = 0
           }
         }
       }
-      var OK_MSG = '横屏全屏成功，点击设置可恢复竖屏'
-      var FAIL_MSG = '此浏览器不支持横屏，点击设置可恢复竖屏'
+      var OK_MSG = bi('横屏全屏成功', 'Landscape full screen enabled')
+      var FAIL_MSG = bi('此浏览器不支持横屏或未授权', 'Landscape mode is unavailable or not allowed.')
       // 等方向真的变过来再下结论（最多 700ms）：
       // 微信 XWEB 全屏能进、锁却静默失败，只看「全屏成不成」会误报成功。
       function reLock(land) {
@@ -3159,11 +3398,11 @@ var bubbleBusyTimer = 0
           /* 忽略 */
         }
         if (!fullEl()) {
-          showToast('已经是竖屏了', 3000)
+          showToast(bi('已经是竖屏了', 'Already in portrait mode'), 3000)
           return
         }
         var done = function () {
-          showToast('已恢复竖屏', 3000)
+          showToast(bi('已恢复竖屏', 'Portrait mode restored'), 3000)
         }
         try {
           var fn = document.exitFullscreen || document.webkitExitFullscreen || document.webkitCancelFullScreen
@@ -3187,7 +3426,7 @@ var bubbleBusyTimer = 0
       return h('div', { class: 'dmp-orient' }, [
         h('button', {
           class: 'btn',
-          text: '横屏全屏',
+          text: bi('横屏全屏', 'Landscape'),
           onclick: function () {
             shrinkPanel()
             goFull(true)
@@ -3195,7 +3434,7 @@ var bubbleBusyTimer = 0
         }),
         h('button', {
           class: 'btn',
-          text: '恢复竖屏',
+          text: bi('恢复竖屏', 'Portrait'),
           onclick: function () {
             shrinkPanel()
             backPortrait()
@@ -3214,28 +3453,28 @@ var bubbleBusyTimer = 0
         out.push(
           h('button', {
             class: 'primary',
-            text: '继续使用 DSH',
+            text: bi('继续使用 DSH', 'Back to DSH'),
             onclick: function () {
               close()
             },
           }),
         )
-        out.push(h('p', { class: 'dmp-lead', text: '这台手机已连上这台电脑' }))
+        out.push(h('p', { class: 'dmp-lead dmp-connectivity', text: connectionText() }))
         out.push(
           h('p', {
             class: 'dmp-sub',
-            text: (d.note ? d.note + '（' + d.label + '）' : d.label || '设备') + (d.trusted ? ' · 已信任' : ' · 未信任'),
+            text: (d.note ? d.note + '（' + d.label + '）' : d.label || bi('设备', 'Device')) + (d.trusted ? bi(' · 已信任', ' · Trusted') : bi(' · 未信任', ' · Not trusted')),
           }),
         )
-        out.push(h('div', { class: 'dmp-hint', text: '手机上是只读视图：开关、配对都在电脑上的悬浮球里操作。' }))
+        out.push(h('div', { class: 'dmp-hint', text: bi('请在电脑端管理连接和设备。', 'Manage connections and devices on your computer.') }))
         out.push(
           h('div', { class: 'dmp-link' }, [
             h('code', { text: String(location.href) }),
             h('button', {
               class: 'btn',
-              text: '复制',
+              text: bi('复制', 'Copy'),
               onclick: function () {
-                copyText(String(location.href))
+                copyText(String(location.href)).then(copyFeedback)
               },
             }),
           ]),
@@ -3261,17 +3500,18 @@ var bubbleBusyTimer = 0
           [qrCard(side)],
         ),
       )
-      out.push(h('p', { class: 'dmp-lead dmp-center', text: '相机或浏览器扫码连接 DSH 桌面版' }))
-      out.push(h('p', { class: 'dmp-qrnote dmp-center', text: sideNote(side) }))
       var left = ttlLeft()
+      var hasTicket = Boolean(qrSvgOf(side) && left > 0)
+      if (hasTicket) out.push(h('p', { class: 'dmp-lead dmp-center', text: bi('用手机扫码，勿分享二维码或链接', 'Scan with your phone. Never share the code or link.') }))
+      if (hasTicket || !(data.deviceList || []).some(function (d) { return d.trusted })) out.push(h('p', { class: 'dmp-qrnote dmp-center', text: sideNote(side) }))
       var onlyUrl = pairUrlOf(side)
-      if (onlyUrl) {
+      if (onlyUrl && hasTicket) {
         out.push(
           h('div', { class: 'dmp-link' }, [
             h('code', { text: onlyUrl }),
             h('button', {
               class: 'btn',
-              text: '复制',
+              text: bi('复制', 'Copy'),
               onclick: function (ev) {
                 copyFreshPair(side, ev.currentTarget)
               },
@@ -3279,20 +3519,18 @@ var bubbleBusyTimer = 0
           ]),
         )
       }
-      if (!(data && data.ticketExpiresAt)) {
-        out.push(h('p', { class: 'dmp-hint dmp-center', text: '点下面的按钮生成一张' }))
-      }
-      var hasTicket = Boolean(qrSvgOf(side) && left > 0)
       out.push(
         h('button', {
           class: 'primary',
-          text: hasTicket ? '换一个二维码' : '生成二维码',
+          text: hasTicket ? bi('更换二维码', 'Replace QR code') : bi('生成二维码', 'Create QR code'),
           onclick: function (ev) {
             var b = ev.currentTarget
             b.disabled = true
-            b.textContent = '正在生成…'
-            post('ticket', {}, function () {
+            b.textContent = bi('正在生成…', 'Creating…')
+            post('ticket', {}, function (result) {
               b.disabled = false
+              b.textContent = hasTicket ? bi('更换二维码', 'Replace QR code') : bi('生成二维码', 'Create QR code')
+              if (!result || !qrSvgOf(side)) showToast(bi('二维码暂不可用，请检查连接设置', 'QR code unavailable. Check connection settings.'))
             })
           },
         }),
@@ -3301,7 +3539,7 @@ var bubbleBusyTimer = 0
         h('div', { class: 'dmp-center' }, [
           h('button', {
             class: 'ghost',
-            text: '默认位置',
+            text: bi('重置悬浮球位置', 'Reset floating button position'),
             onclick: function () {
               resetPos()
               close()
@@ -3314,21 +3552,12 @@ var bubbleBusyTimer = 0
 
     // 一行开关，行尾可以带一个「！」说明图标（v1.8.25：入口那块的两句说明
     // 从大标题上挪到这里，贴着手边更好看到）
-    function switchRow(label, sub, on, onToggle) {
-      var head = h('div', { class: 'name', text: label })
-      return h('div', { class: 'row' }, [
-        h('div', { class: 'grow' }, [head, sub ? h('div', { class: 'meta', text: sub }) : null]),
-        h('button', { class: 'pill ' + (on ? 'on' : 'off'), text: on ? '已开启' : '已关闭', onclick: onToggle }),
-      ])
-    }
-
-    // 同 switchRow，但标题后面跟一个「！」说明
     function switchRowI(label, sub, tip, on, onToggle) {
       var head = h('div', { class: 'name', style: 'display:flex;align-items:center;gap:5px', text: label })
       if (tip) head.appendChild(qIcon(tip))
       return h('div', { class: 'row' }, [
         h('div', { class: 'grow' }, [head, sub ? h('div', { class: 'meta', text: sub }) : null]),
-        h('button', { class: 'pill ' + (on ? 'on' : 'off'), text: on ? '已开启' : '已关闭', onclick: onToggle }),
+        h('button', { class: 'pill ' + (on ? 'on' : 'off'), text: on ? bi('已开启', 'On') : bi('已关闭', 'Off'), onclick: onToggle }),
       ])
     }
 
@@ -3338,7 +3567,7 @@ var bubbleBusyTimer = 0
         seg.appendChild(
           h('button', {
             class: current === m ? 'on' : '',
-            text: m === 0 ? '不关' : m + ' 分',
+            text: m === 0 ? bi('不关', 'Never') : m + bi(' 分', ' min'),
             onclick: function () {
               post('autooff', { key: key, minutes: m })
             },
@@ -3361,7 +3590,20 @@ var bubbleBusyTimer = 0
         '<rect x="4.6" y="2" width="2.8" height="5.1" rx="1.4" fill="#fff"/>' +
         '<circle cx="6" cy="9.4" r="1.5" fill="#fff"/>' +
         '</svg>'
-      icon.addEventListener('pointerenter', function () {
+      icon.setAttribute('role', 'button')
+      icon.setAttribute('tabindex', '0')
+      icon.setAttribute('aria-label', tip)
+      function toggleInfo() {
+        if (infoEl && infoEl.style.display === 'block' && infoEl.textContent === tip) hideInfo()
+        else showInfo(tip, icon)
+      }
+      icon.addEventListener('click', toggleInfo)
+      icon.addEventListener('blur', hideInfo)
+      icon.addEventListener('keydown', function (event) {
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleInfo() }
+      })
+      icon.addEventListener('pointerenter', function (event) {
+        if (event.pointerType === 'touch') return
         showInfo(tip, icon)
       })
       icon.addEventListener('pointerleave', function () {
@@ -3384,8 +3626,6 @@ var bubbleBusyTimer = 0
     }
 
     var infoEl = null
-    var qrAutoAt = 0
-    var qrMinting = false
     function showInfo(text, anchor) {
       if (!infoEl) {
         infoEl = h('div', { class: 'dmp-infotip' })
@@ -3418,9 +3658,9 @@ var bubbleBusyTimer = 0
     function deviceRows() {
       var list = data && Array.isArray(data.deviceList) ? data.deviceList : []
       var out = []
-      if (!list.length) out.push(h('div', { class: 'dmp-hint', text: '还没有设备连进来。' }))
+      if (!list.length) return [h('div', { class: 'dmp-hint', text: bi('暂无已配对设备', 'No paired devices') })]
       list.forEach(function (d) {
-        var name = (d.note ? d.note + '（' + d.label + '）' : d.label) || '设备'
+        var name = (d.note ? d.note + '（' + d.label + '）' : d.label) || bi('设备', 'Device')
         var row = h('div', { class: 'row' }, [
           h('div', { class: 'grow', style: 'flex:1;min-width:0' }, [
             h('div', {
@@ -3428,7 +3668,7 @@ var bubbleBusyTimer = 0
               style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis',
               text: name,
             }),
-            h('div', { class: 'meta', text: (d.trusted ? '已信任' : '未信任') + (d.lastSeen ? ' · 最近 ' + hhmm(d.lastSeen) : '') }),
+            h('div', { class: 'meta', text: (d.trusted ? bi('已信任', 'Trusted') : bi('未信任', 'Not trusted')) + (d.lastSeen ? bi(' · 最近 ', ' · Last seen ') + hhmm(d.lastSeen) : '') }),
           ]),
         ])
         // 按钮组必须先建（原来声明在 if 分支后面，备注一进编辑态就 ReferenceError → 整页被清空）
@@ -3440,7 +3680,7 @@ var bubbleBusyTimer = 0
           var input = h('input', {
             value: editText,
             maxlength: '24',
-            placeholder: '比如：嘉然今天吃什么',
+            placeholder: bi('设备备注', 'Device nickname'),
             class: 'dmp-input',
           })
           input.addEventListener('input', function (ev) {
@@ -3470,7 +3710,7 @@ var bubbleBusyTimer = 0
               input,
               h('button', {
                 class: 'btn primary',
-                text: '保存',
+                text: bi('保存', 'Save'),
                 onclick: function () {
                   post('device', { id: d.id, note: editText })
                   editId = null
@@ -3478,7 +3718,7 @@ var bubbleBusyTimer = 0
               }),
               h('button', {
                 class: 'btn ghost',
-                text: '取消',
+                text: bi('取消', 'Cancel'),
                 onclick: function () {
                   editId = null
                   render()
@@ -3491,7 +3731,7 @@ var bubbleBusyTimer = 0
         actions.appendChild(
           h('button', {
             class: 'btn',
-            text: '备注',
+            text: bi('备注', 'Edit'),
             onclick: function () {
               editId = d.id
               editText = d.note || ''
@@ -3502,7 +3742,7 @@ var bubbleBusyTimer = 0
         actions.appendChild(
           h('button', {
             class: 'btn ' + (d.trusted ? 'warn' : 'primary'),
-            text: d.trusted ? '断开' : '信任',
+            text: d.trusted ? bi('断开', 'Disconnect') : bi('信任', 'Trust'),
             onclick: function () {
               post('device', { id: d.id, trusted: !d.trusted })
             },
@@ -3512,7 +3752,7 @@ var bubbleBusyTimer = 0
         actions.appendChild(
           h('button', {
             class: 'btn danger',
-            text: armed ? '再点一次' : '删除',
+            text: armed ? bi('再点一次', 'Confirm') : bi('删除', 'Remove'),
             style: armed ? 'background:#ffe2dd;border-color:#e8a49b' : '',
             onclick: function () {
               if (!armed) {
@@ -3528,7 +3768,7 @@ var bubbleBusyTimer = 0
         out.push(row)
       })
       out.push(
-        h('div', { class: 'dmp-hint', text: '共 ' + list.length + ' / ' + ((data && data.maxDevices) || 8) + ' 台。断开后立刻失效，下次要重新扫码。' }),
+        h('div', { class: 'dmp-hint', text: list.length + ' / ' + ((data && data.maxDevices) || 8) + bi(' 台 · 断开后需重新扫码', ' devices · Scan again after disconnecting.') }),
       )
       return out
     }
@@ -3545,7 +3785,7 @@ var bubbleBusyTimer = 0
         out.push(
           h('div', {
             class: 'dmp-hint',
-            text: '暂时没有需要你看的消息。',
+            text: bi('暂无消息', 'No messages yet'),
             style:
               'margin:2px 0 4px;padding:14px 12px;text-align:center;border:1px dashed #d9e8f0;border-radius:10px;background:#fbfdfe',
           }),
@@ -3582,7 +3822,7 @@ var bubbleBusyTimer = 0
         h('div', {
           class: 'dmp-hint',
           style: 'margin:10px 0 4px',
-          text: '技术动态（只记录，不弹气泡、不响音，也不进红点 —— 红点只算要人判断的）',
+          text: bi('技术动态 · 仅记录', 'Technical events · Log only'),
         }),
       ]
       var wrap = h('div', { class: 'dmp-tech' })
@@ -3594,7 +3834,7 @@ var bubbleBusyTimer = 0
             // 不会再出现「同一条动态，气泡写『正在用工具』、列表里写 tool」这种对不上的情况。
             h('span', {
               class: 'ttime',
-              text: hhmm(t.at) + ' · ' + kindLabel(t.kind) + (Number(t.count) > 1 ? ' · ' + t.count + ' 次' : ''),
+              text: hhmm(t.at) + ' · ' + kindLabel(t.kind) + (Number(t.count) > 1 ? ' · ' + t.count + bi(' 次', ' times') : ''),
             }),
           ]),
         )
@@ -3609,12 +3849,12 @@ var bubbleBusyTimer = 0
       var raw = lsrc && Array.isArray(lsrc.events) ? lsrc.events : []
       var out = []
       var head = h('div', { class: 'row' }, [
-        h('div', { class: 'grow' }, [h('div', { class: 'name', text: '排查日志' }), h('div', { class: 'meta', text: raw.length + ' 条' })]),
+        h('div', { class: 'grow' }, [h('div', { class: 'name', text: bi('排查日志', 'Diagnostics') }), h('div', { class: 'meta', text: raw.length + bi(' 条', ' entries') })]),
       ])
       head.appendChild(
         h('button', {
           class: 'btn ghost',
-          text: logOpen ? '收起' : '展开',
+          text: logOpen ? bi('收起', 'Hide') : bi('展开', 'Show'),
           onclick: function () {
             logOpen = !logOpen
             render()
@@ -3625,7 +3865,7 @@ var bubbleBusyTimer = 0
         head.appendChild(
           h('button', {
             class: 'btn',
-            text: '复制日志',
+            text: bi('复制日志', 'Copy log'),
             onclick: function () {
               var list = lsrc && Array.isArray(lsrc.events) ? lsrc.events : []
               var txt = list
@@ -3633,14 +3873,15 @@ var bubbleBusyTimer = 0
                   return hhmm(e.at) + ' ' + kindLabel(e.kind) + ' ' + (e.text || '')
                 })
                 .join('\n')
-              copyText(txt || '（还没有日志）')
+              if (!txt) return showToast(bi('暂无日志', 'No logs yet'))
+              copyText(txt).then(copyFeedback)
             },
           }),
         )
         head.appendChild(
           h('button', {
             class: 'btn warn',
-            text: '清空',
+            text: bi('清空', 'Clear'),
             onclick: function () {
               post('clear', {})
             },
@@ -3653,7 +3894,7 @@ var bubbleBusyTimer = 0
         raw.slice(-40).reverse().forEach(function (e) {
           box.appendChild(h('div', { class: 'feed' }, [h('div', { class: 'tx', text: e.text || '' }), h('div', { class: 'tm', text: hhmm(e.at) + ' · ' + kindLabel(e.kind) })]))
         })
-        if (!raw.length) box.appendChild(h('div', { class: 'dmp-hint', text: '暂无日志。' }))
+        if (!raw.length) box.appendChild(h('div', { class: 'dmp-hint', text: bi('暂无日志。', 'No logs yet.') }))
         out.push(box)
       }
       return out
@@ -3663,46 +3904,90 @@ var bubbleBusyTimer = 0
       return advancedPaneBody()
     }
 
+    var noteDraft = null
+    var noteBusy = false
+    var noteError = false
+    function ownNote(dev) {
+      if (noteDraft === null) return h('button', {
+        class: 'dmp-self-edit ghost', type: 'button', style: 'min-height:44px', text: bi('备注', 'Edit nickname'),
+        onclick: function () { noteDraft = dev.note || ''; noteError = false; render() },
+      })
+      var input = h('input', { class: 'dmp-input dmp-self-note', maxlength: '24', placeholder: bi('设备备注', 'Device nickname'), style: 'min-width:0;flex:1 1 125px;font-size:16px' })
+      input.value = noteDraft
+      input.disabled = noteBusy
+      input.addEventListener('input', function () { noteDraft = input.value })
+      function submit() {
+        if (noteBusy || !remote || remote.denied || remote.device.id !== dev.id) return
+        noteDraft = input.value
+        noteBusy = true
+        noteError = false
+        render()
+        fetch('/__myphone/device-note', {
+            method: 'POST', credentials: 'same-origin',
+            headers: { 'content-type': 'application/json', 'x-myphone-phone': '1' },
+            body: JSON.stringify({ note: noteDraft }),
+          }).then(function (response) {
+          if (!response.ok) throw Error('save failed')
+          return response.json()
+        }).then(function (result) {
+          if (!result.ok || typeof result.note !== 'string') throw Error('invalid response')
+          if (remote && remote.device && remote.device.id === dev.id) remote.device.note = result.note
+          noteDraft = null
+        }).catch(function () { noteError = true }).finally(function () { noteBusy = false; render() })
+      }
+      input.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' && !ev.isComposing) submit() })
+      return h('div', {style:'display:flex;gap:6px;align-items:center;flex-wrap:wrap'}, [input,
+        h('button', {class:'btn dmp-self-save',text:noteBusy ? '…' : bi('保存','Save'), onclick:submit}),
+        h('button', {class:'ghost',text:bi('取消','Cancel'),onclick:function(){ if (!noteBusy) { noteDraft=null; noteError=false; render() } }}),
+        noteError ? h('div',{role:'alert',text:bi('保存失败，请检查连接后重试','Could not save. Check your connection and retry.')}) : null,
+      ])
+    }
+
     function advancedPaneBody() {
       if (remote) {
         var rOut = []
         var dev = remote.device || {}
-        rOut.push(h('h4', { text: '这台设备' }))
+        rOut.push(h('h4', { text: bi('这台设备', 'This device') }))
+        rOut.push(h('div', { class: 'dmp-connectivity', role: 'status', text: connectionText() }))
+        rOut.push(h('a', { class: 'dmp-diagnostics', href: '/__myphone/diag', target: '_blank', rel: 'noopener noreferrer', text: bi('网络自检 ↗', 'Network check ↗') }))
         rOut.push(
           h('div', { class: 'row' }, [
             h('div', { class: 'grow' }, [
-              h('div', { class: 'name', text: (dev.note ? dev.note + '（' + dev.label + '）' : dev.label) || '设备' }),
-              h('div', { class: 'meta', text: (dev.trusted ? '已信任' : '未信任') + (dev.lastSeen ? ' · 最近 ' + hhmm(dev.lastSeen) : '') }),
+              h('div', { class: 'name', text: (dev.note ? dev.note + '（' + dev.label + '）' : dev.label) || bi('设备', 'Device') }),
+              h('div', { class: 'meta', text: (dev.trusted ? bi('已信任', 'Trusted') : bi('未信任', 'Not trusted')) + (dev.lastSeen ? bi(' · 最近 ', ' · Last seen ') + hhmm(dev.lastSeen) : '') }),
             ]),
           ]),
         )
-        rOut.push(h('div', { class: 'dmp-hint', text: '这台电脑上一共 ' + (remote.devices || 0) + ' 台设备连着。' }))
+        rOut.push(ownNote(dev))
+        rOut.push(h('div', { class: 'dmp-hint', text: bi('已配对 ', 'Paired devices: ') + (remote.devices || 0) + bi(' 台设备', '') }))
         // v1.8.32：高级页不再堆消息（消息/日志 已单独一页），这里只留设置项。
         // 音效设置是手机本地偏好（localStorage），电脑端与手机端各存各的，可以直接在这里操作。
-        rOut.push(h4i('音效', '只是提示音，不影响连接：滑入滑出、按下松手各一声短音；气泡音按优先级 P0 五声 / P1 三声 / P2 一声。'))
+        rOut.push(h4i(bi('音效', 'Sounds'), bi('气泡提示音：重要 5 声，提醒 3 声，普通 1 声。', 'Alert tones: 5 for urgent, 3 for reminders, 1 for routine updates.')))
         soundRows().forEach(function (n) {
           rOut.push(n)
         })
+        rOut.push(h('button',{class:'dmp-preview ghost',type:'button',style:'min-height:44px',text:bi('试听音色','Preview tone'),onclick:previewTone}))
+        rOut.push(ballSettings())
+        if (remote.version) rOut.push(h('p',{class:'dmp-hint',text:'DSH My Phone · v' + remote.version}))
         return rOut
       }
-      var s = (data && data.settings) || {}
       var lan = Boolean(data && data.lanEnabled)
       var tun = Boolean(data && data.tunnelEnabled)
       var out = []
       out.push(
         h('div', {
           class: 'dmp-warn',
-          text: '⚠ 不要把链接随便发给外人 —— 3 分钟内谁拿到都能点「信任」进来',
+          text: bi('配对链接 3 分钟内有效，持有者可访问 DSH。请勿分享。', 'Anyone with this link can access DSH. It expires in 3 minutes. Do not share it.'),
         }),
       )
       // v1.8.25：「入口」这块的说明从大标题上的「！」挪到两个开关行后面，贴合各自管的东西
-      out.push(h4p('入口'))
+      out.push(h4p(bi('入口', 'Access')))
       // v1.8.34：这一页不再重复贴「链接 + 复制」—— 地址和复制都收进「连接」页的二维码卡片里了
       out.push(
         switchRowI(
-          '局域网访问',
-          lan ? '同一 Wi-Fi 下可用，不经第三方' : '关着（只走外网，一个码到处都能用）',
-          '局域网只在同一个 Wi-Fi 里能用，不经第三方服务器。',
+          bi('局域网访问', 'Local access'),
+          bi('同一网络内直连', 'Direct connection on the same network'),
+          bi('仅在可信网络中开启。', 'Enable only on trusted networks.'),
           lan,
           function () {
             post('toggle', { key: 'lan' })
@@ -3711,9 +3996,9 @@ var bubbleBusyTimer = 0
       )
       out.push(
         switchRowI(
-          '外网访问',
-          tun ? '经 Cloudflare 中继，开着就能从外面连回来' : '关着（出门在外就连不上）',
-          '外网走 Cloudflare 中继，在外面也能连回来。两个都关 = 手机进不来。',
+          bi('外网访问', 'Remote access'),
+          bi('通过 Cloudflare 跨网络连接', 'Connect via Cloudflare'),
+          bi('中继服务可见通信内容，请勿传输敏感信息。', 'The relay can see your traffic. Do not send sensitive information.'),
           tun,
           function () {
             post('toggle', { key: 'tunnel' })
@@ -3722,14 +4007,14 @@ var bubbleBusyTimer = 0
       )
       out.push(
         segRow(
-          '外网自动关闭',
-          '外网入口空闲到时间就自动收掉（外面的设备会掉线，回来点一下「外网访问」就重开）',
+          bi('外网自动关闭', 'Remote access timeout'),
+          bi('空闲超时后断开外网，需手动重新开启。', 'Remote access turns off after inactivity. Turn it back on manually.'),
           'tunnel',
           Number(data && data.tunnelAutoOffMinutes) || 0,
           [0, 30, 60, 90, 120],
         ),
       )
-      out.push(h4i('已配对设备', '每台设备能单独信任 / 断开 / 删除，也能加备注。上限 8 台，满了要先删一台。'))
+      out.push(h4i(bi('已配对设备', 'Paired devices'), bi('设备已满时，请先删除不用的设备。', 'At the limit? Remove an unused device first.')))
       deviceRows().forEach(function (n) {
         out.push(n)
       })
@@ -3742,7 +4027,7 @@ var bubbleBusyTimer = 0
           h('div', { style: 'display:flex;justify-content:flex-end;margin:-2px 0 10px' }, [
             h('button', {
               class: 'btn ' + (allArmed ? 'danger' : 'ghost'),
-              text: allArmed ? '确认清除全部（' + devCount + ' 台）' : '删除所有设备凭证',
+              text: allArmed ? bi('确认清除全部（', 'Revoke all (') + devCount + bi(' 台）', ')?') : bi('删除所有设备凭证', 'Revoke all device credentials'),
               style: allArmed ? 'background:#ffe2dd;border-color:#e8a49b' : '',
               onclick: function () {
                 if (!allArmed) {
@@ -3757,7 +4042,7 @@ var bubbleBusyTimer = 0
           ]),
         )
       }
-      out.push(h4i('音效', '只是提示音，不影响连接：滑入滑出、按下松手各一声短音；气泡音按优先级 P0 五声 / P1 三声 / P2 一声。'))
+      out.push(h4i(bi('音效', 'Sounds'), bi('气泡提示音：重要 5 声，提醒 3 声，普通 1 声。', 'Alert tones: 5 for urgent, 3 for reminders, 1 for routine updates.')))
       soundRows().forEach(function (n) {
         out.push(n)
       })
@@ -3771,35 +4056,14 @@ var bubbleBusyTimer = 0
 
     // 第三个 tab：消息 + 技术动态 + 排查日志（v1.8.22）
     function feedPane() {
-      if (remote) {
-        // v1.8.29：手机端也走同一套信笺卡片（feedItems() 现在认 remote 快照），
-        // 而不是把 remote.events 那几十条原始日志糊上去 —— 那样没有标签、没有 NEW、也没有顺序。
-        var rOut = []
-        rOut.push(
-          h4i('消息', '按时间倒序；P0 金（要你决定）/ P1 橙（值得留意）/ P2 蓝（普通）。离开这一页或关掉面板时记已读。'),
-        )
-        feedRows().forEach(function (n) {
-          rOut.push(n)
-        })
-        techRows().forEach(function (n) {
-          rOut.push(n)
-        })
-        // v1.8.32：手机端这里也补上「排查日志」（用户：消息/日志 tabs 里加上日志）
-        rOut.push(h4i('排查日志', '连接、证书、隧道每一步都记着；出问题先复制这段。'))
-        logRows().forEach(function (n) {
-          rOut.push(n)
-        })
-        return rOut
-      }
       var out = []
-      out.push(h4i('消息', '按时间倒序；P0 金（要你决定）/ P1 橙（值得留意）/ P2 蓝（普通）。离开这一页时记已读，NEW 与红点一起消失。'))
+      out.push(h4i(bi('消息', 'Messages'), bi('最新消息在前。离开后标为已读。', 'Newest first. Messages are marked as read when you leave.')))
       feedRows().forEach(function (n) {
         out.push(n)
       })
       techRows().forEach(function (n) {
         out.push(n)
       })
-      out.push(h4i('排查日志', '连接、证书、隧道每一步都记着；出问题先复制这段。'))
       logRows().forEach(function (n) {
         out.push(n)
       })
@@ -3814,10 +4078,12 @@ var bubbleBusyTimer = 0
       var run = function () {
         renderQueued = false
         try {
-          var sig = fingerprint()
+          var sig = language + ':' + (remote ? connectionText() : '') + ':' + fingerprint()
           if (sig && sig === lastPaintSig) return
           lastPaintSig = sig
-          var nodes = tab === 'connect' ? connectPane() : tab === 'feed' ? feedPane() : advancedPane()
+          var nodes = remote && remote.denied
+            ? [h('div', { class: 'dmp-hint', text: bi('设备授权已失效，请重新扫描电脑上的二维码。', 'Device access expired. Scan the QR code on your computer again.') })]
+            : tab === 'connect' ? connectPane() : tab === 'feed' ? feedPane() : advancedPane()
           // 新内容准备完毕才动旧 DOM：算的时候抛异常也不会把页面清成空白
           renderTabs()
           // v1.8.27：重建前记住滚动位置，重建后放回去。
@@ -3882,6 +4148,7 @@ var bubbleBusyTimer = 0
         // v1.8.29：手机端 data 为 null、快照在 remote 里 —— 原来这里固定取 data，
         // 手机端每一帧的指纹都是同一串「全 undefined」，指纹永远不变 →
         // 面板内容变了也不重画（「消息/日志」页看着像卡住）。
+        if (remote && remote.denied) return 'denied:' + tab
         var d = data || remote || {}
         return JSON.stringify([
           d.lanEnabled,
@@ -3893,7 +4160,12 @@ var bubbleBusyTimer = 0
           d.lanPairUrl,
           d.lanAvailable,
           qrSide,
+          d.version,
+          d.device && [d.device.id, d.device.label, d.device.note, d.device.trusted],
+          noteDraft !== null, noteBusy, noteError,
+          Boolean(d.qrSvgLan), Boolean(d.qrSvg),
           d.ticketExpiresAt,
+          ttlLeft() > 0,
           d.tunnelAutoOffMinutes,
           d.mutedUntil,
           d.unread,
@@ -4004,25 +4276,27 @@ var bubbleBusyTimer = 0
     }
   }
 
-  function copyText(text) {
+  function copyFeedback(ok) {
+    showToast(ok ? bi('已复制', 'Copied') : bi('复制失败', 'Copy failed'))
+  }
+
+  async function copyText(text) {
+    var ta
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text)
-        return
+        await navigator.clipboard.writeText(text)
+        return true
       }
-    } catch (e) {
-      /* 降级 */
-    }
-    try {
-      var ta = document.createElement('textarea')
+      ta = document.createElement('textarea')
       ta.value = text
       ta.style.cssText = 'position:fixed;opacity:0'
       document.documentElement.appendChild(ta)
       ta.select()
-      document.execCommand('copy')
-      ta.remove()
+      return Boolean(document.execCommand('copy'))
     } catch (e) {
-      /* 复制不了就算了 */
+      return false
+    } finally {
+      if (ta && ta.parentNode) ta.parentNode.removeChild(ta)
     }
   }
 

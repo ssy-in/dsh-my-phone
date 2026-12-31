@@ -5,10 +5,16 @@
 ## 离线回归
 
 ```bash
-node test/widget-dom-test.mjs   # 悬浮球 / 弹窗 / 气泡 / 手势 / 返回键 / 横屏 / 桌面不受影响（186 项，主力）
+node test/widget-dom-test.mjs   # 悬浮球、弹窗、气泡、手势、剪贴板反馈、横屏与桌面交互
+node test/package-assets-test.mjs # npm 图标清单与 PWA 分辨率
 node test/panel-test.js         # 面板 HTTP 接口与快照字段（29）
 node test/feed-test.mjs         # 消息中心分流、分级、会话名截断（47）
-node test/approval-test.mjs     # 授权提醒：文案、合并、ack、截断（20）
+node test/parallel-approval-test.mjs # 同组独立处理、重复通知、跨会话及收起
+node test/approval-test.mjs     # 授权提醒：文案、合并、ack、截断
+node test/mobile-snapshot-test.mjs # 手机只读快照、增量提醒、设备撤权与恢复
+node test/remote-poll-test.mjs  # 慢网、超时、撤权后的迟到响应及恢复
+node test/entry-sync-test.mjs   # 外网开关、卸载、延迟监听、重复清理
+node test/tunnel-lifecycle-test.mjs # 模拟隧道超时、重启、迟到事件与清理
 node test/mobile-pwa-test.mjs   # 补丁层与 PWA 注入行：三行注入、不重复推、只在手机形态生效（29）
 node test/passkey-test.mjs      # 长期凭据的签发 / 校验 / 作废（22）
 node test/audio-test.mjs        # 三档音效与音量映射（16）
@@ -18,11 +24,16 @@ node test/public-assets-test.mjs # 公网可取的静态资源 + manifest 与图
 node test/inject-index-test.mjs # 注入行拼进真实宿主 index.html 后不破坏结构（10）
 node test/alert-test.mjs        # 提醒分级、合并窗口、静默（10）
 node test/entry-test.mjs        # 扫码地址规则：外网开→https，关→IP（8）
+node test/session-test.mjs      # DSH 新旧认证入口都能取得本地浏览器会话
+node test/proxy-test.mjs        # 回环首页、升级后空闲 16 秒、401 恢复；--tls 另需 TEST_KEY、TEST_CERT、NODE_EXTRA_CA_CERTS，见发布工作流
+node test/error-page-test.mjs   # 认证与网络故障分类、重试与防重复提交
+node test/signature-test.mjs    # 模拟自动下载及系统签名验证，不访问外网
 node test/icon-public-test.mjs  # 公网口静态图标白名单（6）
+node test/title-compat-test.mjs # 标题、首条消息、续跑、继承过滤和旧版兼容
 node test/event-fields-test.mjs # 事件字段名守卫（读错就是静默失效）（6）
 node test/stale-host-test.js    # 旧隧道域名拦截（5）
 node test/sse-real.mjs          # 真 http.Server 上的 SSE 推送（4）
-node test/notification-events-test.mjs # 完成 / 停止 / 重试节流 / 持续外网故障
+node test/notification-events-test.mjs # 子任务标题、续跑、父子交错、完成、停止、重试节流及持续外网故障
 node test/tdz-scan.mjs          # 静态扫描渲染路径上「先用后声明」
 ```
 

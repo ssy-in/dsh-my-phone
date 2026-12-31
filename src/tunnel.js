@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import https from 'node:https'
+import { randomUUID } from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
 
 const OFFICIAL = 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe'
@@ -62,73 +63,52 @@ export class TunnelManager {
       { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
     )
     this.proc = child
-    const killer = () => this.stop()
-    process.once('exit', killer)
-    this._exitHook = killer
-
     return new Promise((resolve) => {
-      let settled = false
-      const settle = (status) => {
-        if (settled) return
-        settled = true
-        resolve(status)
+      const current = () => this.proc === child
+      const killer = () => { if (current()) this.stop() }
+      process.once('exit', killer)
+      // Each generation owns its timer and exit hook. A killed process may
+      // keep flushing output or emit exit after its replacement is ready.
+      const finish = (phase, error = null, terminate = false) => {
+        if (!current()) return
+        clearTimeout(startTimer)
+        process.removeListener('exit', killer)
+        child.stdout?.off('data', scan)
+        child.stderr?.off('data', scan)
+        this.proc = null
+        this._stopCurrent = null
+        this.url = null
+        this.phase = phase
+        this.error = error
+        if (terminate) {
+          try { child.kill() } catch { /* already gone */ }
+        }
+        resolve(this.status)
       }
       const scan = (buf) => {
-        const text = String(buf)
-        const match = URL_PATTERN.exec(text)
-        if (match && !this.url) {
-          this.url = match[0]
-          this.phase = 'running'
-          this.log.info?.(`[dsh-my-phone] 隧道已就绪：${this.url}`)
-          settle(this.status)
-        }
+        if (!current() || this.url) return
+        const match = URL_PATTERN.exec(String(buf))
+        if (!match) return
+        clearTimeout(startTimer)
+        this.url = match[0]
+        this.phase = 'running'
+        this.log.info?.('[dsh-my-phone] 隧道已就绪：' + this.url)
+        resolve(this.status)
       }
+      const startTimer = setTimeout(() => finish('error', 'cloudflared 启动超时', true), 45_000)
+      this._stopCurrent = () => finish('idle', null, true)
       child.stdout?.on('data', scan)
       child.stderr?.on('data', scan)
       child.on('exit', (code) => {
-        // 进程自己死掉时（正是 tunnelGuard 存在的理由），这个 exit 钩子必须摘掉，
-        // 否则每重连一次就多一个监听器，最后 N 个 killer 一起跑。
-        if (this._exitHook) {
-          process.removeListener('exit', this._exitHook)
-          this._exitHook = null
-        }
-        clearTimeout(startTimer)
-        this.proc = null
-        this.url = null
-        this.phase = code === 0 ? 'idle' : 'error'
-        if (code !== 0) this.error = `cloudflared 退出，代码 ${code}`
-        settle(this.status)
+        if (code === 0) finish('idle')
+        else finish('error', 'cloudflared 退出，代码 ' + code)
       })
-      child.on('error', (err) => {
-        clearTimeout(startTimer)
-        this.phase = 'error'
-        this.error = err?.message ?? String(err)
-        settle(this.status)
-      })
-      const startTimer = setTimeout(() => {
-        if (!settled) {
-          this.phase = this.proc ? 'starting' : 'error'
-          if (!this.proc) this.error = 'cloudflared 启动超时'
-          settle(this.status)
-        }
-      }, 45_000)
+      child.on('error', (err) => finish('error', err?.message ?? String(err), true))
     })
   }
 
   stop() {
-    if (!this.proc) return
-    try {
-      this.proc.kill()
-    } catch {
-      /* already gone */
-    }
-    this.proc = null
-    this.url = null
-    this.phase = 'idle'
-    if (this._exitHook) {
-      process.removeListener('exit', this._exitHook)
-      this._exitHook = null
-    }
+    this._stopCurrent?.()
   }
 
   /**
@@ -139,9 +119,10 @@ export class TunnelManager {
    * 并且最后必须比对字节数 + 文件头，否则宁可失败也不能留个坏 exe 在磁盘上。
    */
   async download(destDir, onProgress = () => {}) {
+    if (process.platform !== 'win32') throw new Error('仅 Windows 支持自动下载并校验数字签名，请手动配置 cloudflared 路径')
     fs.mkdirSync(destDir, { recursive: true })
     const dest = path.join(destDir, 'cloudflared.exe')
-    const tmp = `${dest}.part`
+    const tmp = path.join(destDir, `cloudflared-${randomUUID()}.part.exe`)
     let lastError = null
     for (const url of DOWNLOAD_URLS) {
       try {
@@ -166,13 +147,14 @@ export class TunnelManager {
           },
         )
         assertLooksLikeExe(tmp, size)
-        assertSignedByCloudflare(tmp, this.log)
+        assertSignedByCloudflare(tmp)
         fs.renameSync(tmp, dest)
         this.downloadProgress = 1
         return dest
       } catch (err) {
         lastError = err
         this.log.warn?.(`[dsh-my-phone] 从 ${new URL(url).host} 下载失败：${err.message}`)
+        if (err.code === 'VERIFIER_UNAVAILABLE') break
       }
     }
     try {
@@ -184,45 +166,29 @@ export class TunnelManager {
   }
 }
 
-/**
- * 只校验「是不是 PE 文件 + 体积够大」挡不住换包：任何人都能造一个 MZ 开头的 exe。
- * Windows 上 cloudflared 带 Cloudflare 的代码签名，能验就验，验不过直接拒绝执行。
- * 环境里跑不了 PowerShell（比如被沙箱限制）时只记一条警告，不阻塞使用。
- */
-function assertSignedByCloudflare(file, log) {
-  if (process.platform !== 'win32') return true
-  const out = `${file}.sig.txt`
-  try {
-    const script = [
-      `$s = Get-AuthenticodeSignature -FilePath '${file}'`,
-      `('' + $s.Status + '|' + $s.SignerCertificate.Subject) | Out-File -FilePath '${out}' -Encoding utf8`,
-    ].join('; ')
-    const res = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-      stdio: 'ignore',
-      timeout: 30_000,
-      windowsHide: true,
-    })
-    if (res.error) throw res.error
-    const text = fs.readFileSync(out, 'utf8').trim()
-    const [status, subject = ''] = text.split('|')
-    if (status !== 'Valid' || !/Cloudflare/i.test(subject)) {
-      throw new Error(`cloudflared 数字签名校验未通过（${status || '未知'}｜${subject.slice(0, 80)}）`)
-    }
-    return true
-  } catch (err) {
-    const message = String(err?.message ?? err)
-    if (/ENOENT|EPERM|spawn|timed? ?out/i.test(message)) {
-      log?.warn?.(`[dsh-my-phone] 无法校验 cloudflared 数字签名（${message}），继续但请自行确认来源`)
-      return false
-    }
-    throw new Error(message)
-  } finally {
-    try {
-      fs.unlinkSync(out)
-    } catch {
-      /* ignore */
-    }
+// 路径不拼入脚本，只接受本次进程的退出状态，不复用磁盘上的验签结果。
+function assertSignedByCloudflare(file) {
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    '$s = Get-AuthenticodeSignature -LiteralPath $env:MY_PHONE_VERIFY_EXE',
+    "if ($s.Status -ne 'Valid' -or !$s.SignerCertificate) { exit 2 }",
+    "$name = $s.SignerCertificate.GetNameInfo('SimpleName', $false)",
+    "if ($name -notin @('Cloudflare, Inc.', 'Cloudflare, Inc', 'Cloudflare Inc.', 'Cloudflare Inc')) { exit 2 }",
+    'exit 0',
+  ].join('; ')
+  const shell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  const res = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command', script], {
+    env: { ...process.env, MY_PHONE_VERIFY_EXE: path.resolve(file) },
+    stdio: 'ignore',
+    timeout: 30_000,
+    windowsHide: true,
+  })
+  if (res.error || res.signal || (res.status !== 0 && res.status !== 2)) {
+    const err = new Error('无法完成 cloudflared 数字签名校验，已停止安装。请检查 PowerShell 或手动配置已核验的程序路径')
+    err.code = 'VERIFIER_UNAVAILABLE'
+    throw err
   }
+  if (res.status !== 0) throw new Error('cloudflared 数字签名无效或发布者不是 Cloudflare，已拒绝安装')
 }
 
 function requestOnce(url, { insecure = false } = {}) {

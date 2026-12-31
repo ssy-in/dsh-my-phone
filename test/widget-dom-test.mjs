@@ -254,6 +254,10 @@ const fetchShim = (url, opts) => {
   if (panelIs404 && u.includes('/__myphone/panel')) {
     return Promise.resolve({ ok: false, status: 404, json: async () => null })
   }
+  if (u === '/__myphone/device-note') {
+    remoteSnapshot.device.note = JSON.parse(opts.body).note
+    return Promise.resolve({ok:true,json:async()=>({ok:true,note:remoteSnapshot.device.note})})
+  }
   if (u.includes('/__myphone/state')) {
     return Promise.resolve({
       ok: true,
@@ -481,6 +485,7 @@ function allText(node) {
 
 el.dispatch('click')
 const root = document.getElementById('dmp-panel')
+assert.equal(root.querySelectorAll('.dmp-tab').find(x=>x.classList.contains('on'))?.textContent,'消息/日志')
 check('点球能打开面板', !!root && root.style.display === 'flex', root && root.style.display)
 
 snapshot = {
@@ -644,11 +649,13 @@ runTimers('interval')
 await tick()
 await tick()
 for (let i = 0; i < 6; i++) {
+  if (bubble.style.opacity === '1' && bubble.textContent.includes('这一轮失败')) break
   runTimers('timeout')
   await tick()
 }
 check('普通消息（这轮失败）会弹成气泡', bubble.style.opacity === '1' && bubble.textContent.includes('这一轮失败'), bubble.textContent.slice(0, 50))
 check('弹气泡时同时响一次音', audioLog.length >= 1, audioLog.join(','))
+for (let i=0;i<6;i++){ runTimers('timeout'); await tick() }
 // 同一条消息（同 seq + 同文本）45 秒内再来一帧：不再弹、不再响
 audioLog.length = 0
 runTimers('interval')
@@ -928,12 +935,20 @@ runTimers('interval')
 await tick()
 await tick()
 for (let i = 0; i < 10; i++) {
+  if (bubble.style.opacity === '1' && bubble.textContent.includes('跑得有点久')) break
   runTimers('timeout')
   await tick()
 }
 check('kind=longrun 的标签是「跑得有点久」', bubble.textContent.includes('跑得有点久'), bubble.textContent.slice(0, 60))
 check('不再一律按 level 猜标签', !bubble.textContent.includes('值得留意'), bubble.textContent.slice(0, 60))
 
+assert.equal(bubble.style.opacity,'1')
+el.dispatch('pointerleave')
+assert.equal(bubble.style.opacity,'1')
+assert.equal(bubble.style.pointerEvents,'auto')
+bubble.dispatch('click')
+assert.equal(bubble.style.opacity,'0')
+assert.equal(bubble.style.pointerEvents,'none')
 // 11. v1.8.26：不该「每过几秒整块重载」
 // 手机自己每访问一次（含全部静态资源）服务端就刷新 deviceList[].lastSeen，
 // 以前这个精确到毫秒的时间戳进了 render() 的指纹 → 每几秒指纹变一次 → 整块重建面板 DOM。
@@ -1175,16 +1190,34 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
   await tick()
   const t18a = allText(root)
   check('连接页有「局域网连接 / 外出连接」两个切换按钮', t18a.includes('局域网连接') && t18a.includes('外出连接'), t18a.slice(0, 60))
-  check('主文案改成「相机或浏览器扫码连接 DSH 桌面版」', t18a.includes('相机或浏览器扫码连接 DSH 桌面版'))
-  check('旧主文案「扫码连接 DeepSeek Harness 桌面版」已去掉', !t18a.includes('扫码连接 DeepSeek Harness 桌面版'))
-  check('默认给局域网卡片，并写明只有同一网络才能连', t18a.includes('只有手机和电脑在同一个网络才能连接'), t18a.slice(0, 120))
+  check('标题与扫码提示简短', t18a.includes('手机连接') && t18a.includes('用手机扫码'))
+  check('省略管理口页脚，明确重置对象', !t18a.includes('管理口') && t18a.includes('重置悬浮球位置'))
+  check('局域网提示同一网络', t18a.includes('手机和电脑需在同一网络'), t18a.slice(0, 120))
+  const saved = snapshot
+  snapshot = {...snapshot,qrSvgLan:'',qrSvg:'',ticketExpiresAt:0,deviceList:[{id:'test',trusted:true,note:'测试手机',lastSeen:Date.now()}]}
+  runTimers('interval'); await tick(); await tick()
+  assert.ok(root.querySelector('.dmp-paired')?.textContent.includes('测试手机'))
+  snapshot = saved
+  runTimers('interval'); await tick(); await tick()
+  const copyButton = findByText(root, '复制')
+  const originalWrite = navigator.clipboard.writeText
+  navigator.clipboard.writeText = () => {
+    const denied = Promise.reject(new Error('denied'))
+    denied.catch(() => {})
+    return denied
+  }
+  copyButton.dispatch('click', { currentTarget: copyButton })
+  await tick()
+  await tick()
+  check('拒绝剪贴板权限时不误报成功', copyButton.textContent === '复制失败', copyButton.textContent)
+  navigator.clipboard.writeText = originalWrite
   check('卡片下面带 m:ss 后失效倒计时', /\d+:\d\d 后失效/.test(t18a), t18a.match(/\d+:\d\d 后失效/)?.[0] || '')
   const sw18 = findByClass(root, 'dmp-qrsw')[0]
   check('二维码卡片区可点切换', !!sw18 && (sw18.className || '').includes('switchable'), sw18 && sw18.className)
   if (sw18) sw18.dispatch('click')
   await tick()
   const t18b = allText(root)
-  check('切到外出后文案变成「任何时间都能连接」', t18b.includes('任何时间都能连接'), t18b.slice(0, 140))
+  check('外网标明中继服务', t18b.includes('Cloudflare'), t18b.slice(0, 140))
   // v1.8.34：切换条是「选中实心」的页签样式，当前那张一眼能看出来
   const seg18 = findByClass(root, 'side')
   const onBtn18 = seg18[0] && seg18[0].children.find((c) => (c.className || '').includes('on'))
@@ -1196,13 +1229,18 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
   await tick()
   const t18c = allText(root)
   check('只开局域网时不出切换条', !t18c.includes('外出连接'), t18c.slice(0, 80))
+  snapshot = { ...snapshot, ticketExpiresAt: 0, qrSvgLan: '', lanPairUrl: '' }
+  runTimers('interval')
+  await tick()
+  await tick()
+  check('无二维码时不误报失效', !allText(root).includes('已失效') && allText(root).includes('生成二维码'))
   // v1.8.34：两个都关 → 提示去高级页打开
   snapshot = { ...snapshot, lanEnabled: false, tunnelEnabled: false }
   runTimers('interval')
   await tick()
   await tick()
   const t18d = allText(root)
-  check('两个连接都关时提示去高级页打开', t18d.includes('两个连接都关着') && t18d.includes('去高级页打开'), t18d.slice(0, 100))
+  check('两个连接都关时提示去高级页打开', t18d.includes('未开启访问') && t18d.includes('前往高级设置'), t18d.slice(0, 100))
   const back18 = findByClass(root, 'dmp-back')[0]
   if (back18) back18.dispatch('click')
   await tick()
@@ -1301,9 +1339,9 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
   const dshIdx = dsh && dsh.parentNode ? dsh.parentNode.children.indexOf(dsh) : -1
   check('这一排在「继续使用 DSH」上面', rowIdx >= 0 && dshIdx >= 0 && rowIdx < dshIdx, `row=${rowIdx} dsh=${dshIdx}`)
   // v1.8.58：三个按钮（横屏全屏 / 恢复竖屏 / 继续使用 DSH）整排挪到「这台手机已连上这台电脑」上面
-  const lead = all.find((n) => String(n.textContent || '').indexOf('这台手机已连上这台电脑') === 0 || String(n.textContent || '') === '这台手机已连上这台电脑')
+  const lead = all.find((n) => n.textContent === '已连接电脑')
   const leadIdx = lead && lead.parentNode === (dsh && dsh.parentNode) ? lead.parentNode.children.indexOf(lead) : -1
-  check('三个按钮都在「这台手机已连上这台电脑」上面', rowIdx >= 0 && dshIdx >= 0 && leadIdx >= 0 && dshIdx < leadIdx, `dsh=${dshIdx} lead=${leadIdx}`)
+  check('三个按钮都在连接状态上面', rowIdx >= 0 && dshIdx >= 0 && leadIdx >= 0 && dshIdx < leadIdx, `dsh=${dshIdx} lead=${leadIdx}`)
   let threw = ''
   try {
     if (land) land.dispatch('click')
@@ -1512,6 +1550,56 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
   if (advTab16) advTab16.dispatch('click')
   await tick()
   const advText16 = allText(root)
+  {
+    const mobilePanel = document.getElementById('dmp-panel')
+    const diagnostics = mobilePanel.querySelector('.dmp-diagnostics')
+    check('手机高级页可打开网络自检', diagnostics?.getAttribute('href') === '/__myphone/diag')
+    assert.equal(diagnostics.getAttribute('target'), '_blank', 'standalone diagnostics')
+    assert.ok(diagnostics.getAttribute('rel').includes('noopener'))
+    assert.equal(mobilePanel.querySelector('.dmp-check-frame'), null)
+    const status = () => mobilePanel.querySelector('.dmp-connectivity')?.textContent || ''
+    check('手机高级页区分连接和信任状态', status().includes('已连接'))
+    window.dispatch('offline')
+    await tick()
+    check('断网时不继续显示已连接', status().includes('已离线') && !status().includes('已连接'))
+    window.dispatch('online')
+    await tick(); await tick()
+    check('恢复网络后根据快照更新连接状态', status().includes('已连接'))
+  }
+  {
+    const panel = document.getElementById('dmp-panel')
+    const rename = panel.querySelector('.dmp-self-edit')
+    assert.ok(rename, 'edit own device')
+    rename.dispatch('click')
+    const input = panel.querySelector('.dmp-self-note')
+    input.value='我的手机'
+    input.dispatch('input',{target:input})
+    const save = panel.querySelector('.dmp-self-save')
+    save.dispatch('click')
+    assert.deepEqual(JSON.parse(fetchCalls.at(-1).opts.body),{note:'我的手机'})
+    await tick(); await tick()
+    assert.ok(panel.textContent.includes('我的手机'))
+    const size = panel.querySelector('.dmp-ball-size')
+    assert.ok(size, 'mobile size slider')
+    const ball = document.getElementById('dsh-my-phone-widget')
+    size.value='80'; size.dispatch('input',{target:size})
+    assert.equal(ball.style.scale,'0.8')
+    const alpha=panel.querySelector('.dmp-ball-opacity')
+    alpha.value='60'; alpha.dispatch('input',{target:alpha})
+    assert.equal(ball.style.filter,'opacity(60%)')
+    assert.equal(panel.querySelector('.dmp-ball-edge').getAttribute('aria-pressed'),'true')
+    panel.querySelector('.dmp-ball-edge').dispatch('click')
+    assert.equal(JSON.parse(storage.get('dsh-my-phone.ball.v1')).edge,false)
+    panel.querySelector('.dmp-ball-edge').dispatch('click')
+    assert.equal(JSON.parse(storage.get('dsh-my-phone.ball.v1')).edge,true)
+    const before = audioLog.filter(x=>x==='short').length
+    panel.querySelector('.dmp-preview').dispatch('click')
+    assert.equal(audioLog.filter(x=>x==='short').length,before+1)
+    panel.querySelector('.dmp-ball-reset').dispatch('click')
+    assert.equal(ball.style.scale,'')
+    assert.equal(ball.style.filter,'')
+    assert.ok(ball.style.translate.includes('40%'))
+  }
   check('手机端高级页有音效三档开关', advText16.includes('滑入滑出音') && advText16.includes('点击音') && advText16.includes('气泡音'), '')
   check('手机端高级页有音色与音量', advText16.includes('音色') && advText16.includes('音量'), '')
   check('手机端高级页不再堆「消息」标题', !advText16.includes('暂时没有新消息'), '')
@@ -1795,6 +1883,23 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
   // 布防：先压一条哨兵
   window.__dshMyPhoneBackArm()
   check('23 手机端布防后压了一条哨兵历史', historyStack.length >= 2, `历史 ${historyStack.length} 层`)
+
+  // 微信里多保留一页配对历史；退出应交给容器，而不是再回退一页。
+  const closed = []
+  window.WeixinJSBridge = { call(command) { closed.push(command) } }
+  const savedHistory = historyStack.slice()
+  historyStack.splice(-2, 0, {state:null,url:'/__myphone/pair'})
+  const initialDepth = historyStack.length
+  history.back()
+  check('微信第一次返回不请求关闭', closed.length === 0)
+  history.back()
+  check('微信第二次返回仅请求关闭当前网页', closed.join() === 'closeWindow' && historyStack.length === initialDepth - 1)
+  const fallback = [...timers.values()].reverse().find(t => !t.cleared && t.ms === 1500 && t.kind === 'timeout')
+  fallback?.fn()
+  check('微信未关闭时提示手动关闭，不回退到配对页', historyStack.length === initialDepth && documentEl.querySelector('.dmp-toast')?.textContent.includes('关闭网页'))
+  delete window.WeixinJSBridge
+  historyStack.splice(0, historyStack.length, ...savedHistory)
+  window.dispatch('pageshow', {persisted:true})
 
   // 1) 全都关着：第一下只弹 toast，页面不离开
   const len0 = historyStack.length
@@ -2435,6 +2540,37 @@ check('备注变了才重画', bodyNode.children[0] !== firstRow && allText(body
     String(document.documentElement.className || '').indexOf('dmp-mobile') < 0,
     String(document.documentElement.className || '(空)')
   )
+}
+
+// ---------- 31. v2.1.0：面板双语切换（公开 UI 行为） ----------
+{
+  const buttonByText31 = (text) => {
+    const walk = (n) => {
+      if (!n || typeof n !== 'object') return null
+      if (String(n.tagName || '').toUpperCase() === 'BUTTON' && String(n.textContent || '').trim() === text) return n
+      for (const k of n.children || []) {
+        const hit = walk(k)
+        if (hit) return hit
+      }
+      return null
+    }
+    return walk(document.getElementById('dmp-panel'))
+  }
+  const panel31 = document.getElementById('dmp-panel')
+  const title31 = () => findByClass(panel31, 'dmp-title')[0]?.textContent || ''
+  const lang31 = buttonByText31('EN')
+  check('31 中文默认标题可见', title31() === '手机连接', title31())
+  check('31 标题旁有 EN 语言按钮', !!lang31, panel31 && panel31.textContent.slice(0, 80))
+  if (lang31) lang31.dispatch('click')
+  await tick()
+  check('31 点击后切换成英文标题', title31() === 'Phone connection', title31())
+  check('31 英文状态按钮变成中', !!buttonByText31('中'))
+  check('31 语言偏好已持久化', storage.get('dsh-my-phone.locale') === 'en', storage.get('dsh-my-phone.locale'))
+  const back31 = buttonByText31('中')
+  if (back31) back31.dispatch('click')
+  await tick()
+  check('31 再点可切回中文', title31() === '手机连接', title31())
+  check('31 中文状态按钮恢复 EN', !!buttonByText31('EN'))
 }
 
 console.log(`\n${pass}/${total} 通过`)

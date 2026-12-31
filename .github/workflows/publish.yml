@@ -30,6 +30,26 @@ jobs:
         run: |
           node --check src/widget.js
           node test/tdz-scan.mjs
+          node test/session-test.mjs
+          node test/notification-events-test.mjs
+          node test/title-compat-test.mjs
+          node test/event-fields-test.mjs
+          node test/parallel-approval-test.mjs
+          node test/approval-test.mjs
+          node test/entry-sync-test.mjs
+          node test/tunnel-lifecycle-test.mjs
+          node test/page-language-test.mjs
+          node test/locale-refresh-test.mjs
+          node test/widget-dom-test.mjs
+          node test/remote-poll-test.mjs
+          node test/mobile-snapshot-test.mjs
+          node test/package-assets-test.mjs
+          node test/error-page-test.mjs
+          node test/signature-test.mjs
+          node test/proxy-test.mjs
+          export TEST_KEY="$RUNNER_TEMP/myphone.key" TEST_CERT="$RUNNER_TEMP/myphone.pem"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' -keyout "$TEST_KEY" -out "$TEST_CERT"
+          NODE_EXTRA_CA_CERTS="$TEST_CERT" node test/proxy-test.mjs --tls
 
       # 包里已经有 version，--access public 保证公开；--provenance 生成来源证明
       - name: Publish

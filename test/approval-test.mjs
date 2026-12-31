@@ -68,6 +68,9 @@ check('审批记录带上 request id', list2.length === 1 && list2[0].id === 'ap
 check('合并时把新工具名补进来', list2[0].tool === 'powershell' || list2[0].tool === 'bash', String(list2[0].tool))
 const decided = gate2.decideApproval('ap-1', 'allowed-once')
 check('decideApproval 认得出这条', Boolean(decided) && decided.outcome === 'allowed-once', String(decided && decided.outcome))
+const remaining = gate2.pendingApprovals()
+check('处理一个请求不会清空同组其他请求', remaining.length === 1 && remaining[0].ids.length === 1)
+if (remaining.length) gate2.decideApproval(remaining[0].id, 'rejected')
 check('点完之后不再挂在「等待授权」', gate2.pendingApprovals().length === 0)
 check('未知 id 不会误删', gate2.decideApproval('ap-nope', 'rejected') === null)
 
@@ -89,6 +92,10 @@ titles.set('sess-late', '整理插件的悬浮球')
 const renamed = gate4.pendingApprovals()[0]
 check('会话起名后就显示真名', renamed.name.startsWith('整理插件'), renamed.name)
 check('气泡文案也跟着换成真名', renamed.text.includes('整理插件'), renamed.text)
+titles.set('sess-late', 'Session 审计')
+check('Session 开头的任务名不是会话 ID', gate4.pendingApprovals()[0].name === 'Sessio…')
+titles.set('sess-late', '测试代理层🔍回归')
+check('截断标题不会拆开字符', gate4.pendingApprovals()[0].name === '测试代理层🔍…')
 
 // 4. 超过 6 字才截断（v1.8.38：从 12 字收回到 6 字）
 gate.noteApproval('sess-long', '一个非常非常特别特别长的会话名字')

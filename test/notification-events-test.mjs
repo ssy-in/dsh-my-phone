@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
-import { describeMode } from '../src/modes.js'
+import { watchTurns } from '../src/turn-watch.js'
 
 const source = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
 function section(start, end) {
@@ -15,13 +15,16 @@ function section(start, end) {
 const listeners = new Map()
 const events = []
 let now = 1000
+const originalNow = Date.now
+Date.now = () => now
 const gate = { noteEvent: (kind, text) => events.push({ kind, text }), publicPort: 8081 }
 const globals = { gate, Date: { now: () => now }, log: { info() {}, error() {} } }
-runInNewContext(section('  const disposeTurnWatch', '  // 宿主层错误留日志'), {
-  ...globals,
-  ctx: { on: (name, fn) => { listeners.set(name, fn) } },
-  runningTurns: new Map(), ctxWarned: new Map(), liveSessionTitles: new Map(),
-  sessionTitleOf: (session) => session.id, contextRatio: () => 0, describeMode,
+const identities = new Map()
+watchTurns({
+  ...globals, runningTurns: new Map(), clockOf: String,
+  ctx: { on: (name, fn) => { listeners.set(name, fn) }, get: key => key === 'sessionProjections'
+    ? { stateOf: (session, name) => name === 'subagent' ? { identity: identities.get(session.id) } : undefined } : undefined },
+  liveSessionTitles: new Map(),
 })
 const session = { id: 'A' }
 const emit = (type, data, target = session) => listeners.get('session/event')(target, { type, data })
@@ -72,6 +75,29 @@ attempt(5)
 await request(5)
 assert.equal(count('retry'), 3)
 
+const child = { id: 'child', header: { origin: 'subagent' }, title: '未知会话' }
+const sibling = { id: 'sibling', header: { origin: 'subagent' } }
+emit('session/title', {title: '主会话'})
+emit('subagent/catalog', {childId: sibling.id, label: '代码审计', name: 'review'})
+emit('turn/start', {turn: 1}, child)
+emit('subagent/descriptor', {label: '检查通知'}, child)
+emit('step/start', {turn: 1}, child)
+emit('approval/asked', {id: 'approval'}, sibling)
+assert.match(events.at(-1).text, /【代码审计】/)
+emit('turn/end', {turn: 1, reason: {kind: 'completed'}}, child)
+assert.equal(events.at(-1).text, '【检查通知】 完成了一轮')
+emit('approval/asked', {id: 'parent'})
+assert.match(events.at(-1).text, /【主会话】/)
+identities.set('resume', {seq: 42, label: '重连检查'})
+emit('tool/call', {name:'ask_user_question'}, {id:'resume', header:child.header, isOwnSeq: seq => seq === 42})
+assert.match(events.at(-1).text, /【重连检查】/)
+emit('approval/asked', {id:'fork'}, {id:'fork', header:child.header, title:'未知会话'})
+assert.match(events.at(-1).text, /子任务/)
+emit('session/title', {title:'后到标题'}, {id:'fork', header:child.header})
+emit('approval/asked', {id:'fork'}, {id:'fork', header:child.header})
+assert.match(events.at(-1).text, /【后到标题】/)
+
+Date.now = originalNow
 let tick
 const tunnel = { status: { phase: 'starting' } }
 const state = { settings: { tunnelEnabled: true } }

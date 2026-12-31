@@ -16,7 +16,7 @@ export const MANIFEST_TYPE = 'application/manifest+json; charset=utf-8'
 /** 安装到主屏幕用的图：192/512 两档 + 一张 maskable（安卓圆形裁切时内容不会被切头）。 */
 export const PWA_FILES = {
   '/__myphone/icon-192.png': new URL('../icon-192.png', import.meta.url),
-  '/__myphone/icon-512.png': new URL('../icon-512.png', import.meta.url),
+  '/__myphone/icon-512.png': new URL('../icon.png', import.meta.url),
   '/__myphone/icon-maskable-512.png': new URL('../icon-maskable-512.png', import.meta.url),
 }
 

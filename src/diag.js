@@ -1,3 +1,4 @@
+import { languageBar, bilingual } from './page-language.js'
 /**
  * 手机端「网络自检」页。
  *
@@ -44,13 +45,13 @@ button:active{transform:scale(.98)}
 `
 
 /**
- * @param {{ host?: string, tunnelUrl?: string, lanUrl?: string }} opts
+ * @param {{ host?: string, tunnelUrl?: string }} opts
  */
-export function diagPage({ host = '', tunnelUrl = '', lanUrl = '' } = {}) {
+export function diagPage({ host = '', tunnelUrl = '' } = {}) {
   // 探测目标：自己的隧道地址 + 两个公共站点做对照
   const selfHost = String(tunnelUrl || '').replace(/\/+$/, '')
   const targets = []
-  if (selfHost) targets.push({ label: '本插件的隧道', url: `${selfHost}/__myphone/diag/time` })
+  if (selfHost) targets.push({ label: '外网入口', url: `${selfHost}/__myphone/diag/time`, tunnel: true })
   targets.push({ label: 'Cloudflare（对照）', url: 'https://cloudflare.com/cdn-cgi/trace' })
   targets.push({ label: '百度（对照）', url: 'https://www.baidu.com/' })
 
@@ -61,47 +62,47 @@ export function diagPage({ host = '', tunnelUrl = '', lanUrl = '' } = {}) {
 <title>网络自检 · DSH My Phone</title>
 <style>${CSS}</style>
 </head><body>
-<h1>网络自检</h1>
-<p class="sub">看看「证书有问题 / 打不开」到底出在哪一段。当前页面：<b>${esc(host || '未知')}</b></p>
+${languageBar}
+<h1>${bilingual("网络自检", "Network check")}</h1>
+<p class="sub">${bilingual("当前入口：", "Current address: ")}<b>${esc(host || '未知')}</b></p>
 
 <div class="card">
-  <h2>1 · 环境</h2>
-  <div class="row"><span class="k">页面地址</span><span class="v" id="env-url">—</span></div>
-  <div class="row"><span class="k">协议</span><span class="v" id="env-proto">—</span></div>
-  <div class="row"><span class="k">网络类型</span><span class="v" id="env-net">—</span></div>
-  <div class="row"><span class="k">在线</span><span class="v" id="env-online">—</span></div>
-  <div class="row"><span class="k">UA</span><span class="v" id="env-ua">—</span></div>
+  <h2>${bilingual("1 · 环境", "1 · Environment")}</h2>
+  <div class="row"><span class="k">${bilingual("页面地址", "Page URL")}</span><span class="v" id="env-url">—</span></div>
+  <div class="row"><span class="k">${bilingual("协议", "Protocol")}</span><span class="v" id="env-proto">—</span></div>
+  <div class="row"><span class="k">${bilingual("网络类型", "Network type")}</span><span class="v" id="env-net">—</span></div>
+  <div class="row"><span class="k">${bilingual("在线", "Online")}</span><span class="v" id="env-online">—</span></div>
+  <div class="row"><span class="k">${bilingual("浏览器", "Browser")}</span><span class="v" id="env-ua">—</span></div>
 </div>
 
 <div class="card">
-  <h2>2 · 时间</h2>
-  <div class="row"><span class="k">本机时间</span><span class="v" id="t-local">—</span></div>
-  <div class="row"><span class="k">服务器时间</span><span class="v" id="t-server">—</span></div>
-  <div class="row"><span class="k">偏差</span><span class="v" id="t-skew">—</span></div>
-  <p class="hint">浏览器校验证书时会拿本机时间做比较。手机时间偏出几分钟，就可能出现「证书未生效 / 已过期」，实际证书是好的。</p>
+  <h2>${bilingual("2 · 时间", "2 · Clock")}</h2>
+  <div class="row"><span class="k">${bilingual("本机时间", "Device time")}</span><span class="v" id="t-local">—</span></div>
+  <div class="row"><span class="k">${bilingual("服务器时间", "Server time")}</span><span class="v" id="t-server">—</span></div>
+  <div class="row"><span class="k">${bilingual("偏差", "Difference")}</span><span class="v" id="t-skew">—</span></div>
 </div>
 
 <div class="card">
-  <h2>3 · HTTPS 连通性</h2>
+  <h2>${bilingual("3 · HTTPS 连通性", "3 · HTTPS connectivity")}</h2>
   <div id="probes"></div>
-  <p class="hint">用的是 no-cors 探测：只要能建立 TLS 连接就算通过，不看内容。三个结果放一起才能分清是「这条链路被拦」还是「本机所有 https 都不行」。</p>
+  <p class="hint">${bilingual("仅检查网络是否可达，不验证 DSH 登录状态。", "Checks connectivity only, not your DSH sign-in status.")}</p>
 </div>
 
 <div class="card">
-  <h2>4 · 结论</h2>
-  <div id="verdict"><span class="tag wait">检测中…</span></div>
+  <h2>${bilingual("4 · 结论", "4 · Results")}</h2>
+  <div id="verdict"><span class="tag wait">${bilingual("检测中…", "Checking…")}</span></div>
   <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
-    <button id="again">再测一次</button>
-    <button id="copy">复制结果</button>
+    <button id="again">${bilingual("再测一次", "Run again")}</button>
+    <button id="copy">${bilingual("复制结果", "Copy results")}</button>
   </div>
 </div>
 
-<p class="foot">DSH My Phone · 这个页面不读任何设备凭据，只看网络</p>
+<p class="foot">${bilingual("检测结果会发回这台电脑。", "Results are sent back to this computer.")}</p>
 
 <script>
 (function () {
-  var TARGETS = ${JSON.stringify(targets)};
-  var LAN = ${JSON.stringify(String(lanUrl || '').replace(/\/+$/, ''))};
+  var TARGETS = ${JSON.stringify(targets).replace(/</g, '\\u003c')};
+  TARGETS.forEach(function(t){t.label=mpText(t.label,{'外网入口':'Remote access','Cloudflare（对照）':'Cloudflare (control)','百度（对照）':'Baidu (control)'}[t.label]||t.label)});
   var result = { at: '', skewMs: 0, probes: [], env: {} };
 
   function set(id, text, cls) {
@@ -116,59 +117,96 @@ export function diagPage({ host = '', tunnelUrl = '', lanUrl = '' } = {}) {
   function fmt(ms) {
     if (!isFinite(ms)) return '—';
     var a = Math.abs(ms);
-    if (a < 1000) return (ms >= 0 ? '+' : '-') + a + ' 毫秒';
-    if (a < 60000) return (ms >= 0 ? '+' : '-') + (a / 1000).toFixed(1) + ' 秒';
-    return (ms >= 0 ? '+' : '-') + Math.round(a / 60000) + ' 分钟';
+    if (a < 1000) return (ms >= 0 ? '+' : '-') + a + mpText(" 毫秒", " ms");
+    if (a < 60000) return (ms >= 0 ? '+' : '-') + (a / 1000).toFixed(1) + mpText(" 秒", " s");
+    return (ms >= 0 ? '+' : '-') + Math.round(a / 60000) + mpText(" 分钟", " min");
   }
 
   // ── 环境 ──
   function env() {
     var c = navigator.connection || navigator.mozConnection || navigator.webkitConnection || {};
     var e = {
-      url: location.href,
+      url: location.origin + location.pathname,
       proto: location.protocol,
-      net: [c.effectiveType || '', c.type || ''].filter(Boolean).join(' / ') || '未知',
-      online: navigator.onLine ? '在线' : '离线',
+      net: [c.effectiveType || '', c.type || ''].filter(Boolean).join(' / ') || mpText("未知", "Unknown"),
+      online: navigator.onLine ? mpText("在线", "Online") : mpText("离线", "Offline"),
       ua: navigator.userAgent,
       w: screen.width,
       h: screen.height,
       dpr: window.devicePixelRatio || 1,
     };
     result.env = e;
+    paintEnvironment();
+  }
+  function paintEnvironment() {
+    var e = result.env;
     set('env-url', e.url);
-    set('env-proto', e.proto === 'https:' ? 'https（加密）' : 'http（明文）');
+    set('env-proto', e.proto === 'https:' ? mpText("https（加密）", "HTTPS (encrypted)") : mpText("http（明文）", "HTTP (unencrypted)"));
     set('env-net', e.net);
-    set('env-online', e.online);
+    set('env-online', /^(在线|Online)$/.test(e.online) ? mpText('在线','Online') : mpText('离线','Offline'));
+    if (/^(未知|Unknown)$/.test(e.net)) set('env-net',mpText('未知','Unknown'));
     set('env-ua', e.ua);
   }
 
   // ── 与服务器对表 ──
   function clock() {
     var t0 = Date.now();
-    return fetch('/__myphone/diag/time', { cache: 'no-store' })
-      .then(function (r) { return r.json() })
+    var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    var timer = setTimeout(function () { if (ctrl) ctrl.abort() }, 8000);
+    set('t-local', new Date().toLocaleString());
+    return fetch('/__myphone/diag/time', { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined })
+      .then(function (r) { if (!r.ok) throw new Error(); return r.json() })
       .then(function (j) {
+        if (!Number.isFinite(j.now)) throw new Error();
+        clearTimeout(timer);
         var rtt = Date.now() - t0;
         var skew = Date.now() - j.now - Math.round(rtt / 2);
         result.skewMs = skew;
         set('t-local', new Date().toLocaleString());
-        set('t-server', new Date(j.now).toLocaleString());
+        set('t-server', new Date(j.now).toLocaleString(), 'ok');
         set('t-skew', fmt(skew), Math.abs(skew) > 120000 ? 'bad' : 'ok');
         return skew;
       })
-      .catch(function (e) {
-        set('t-server', '取不到（' + (e && e.message ? e.message : '请求失败') + '）', 'bad');
+      .catch(function () {
+        clearTimeout(timer);
+        set('t-server', mpText("校时失败", "Clock check failed"), 'bad');
+        result.clockFailed = true;
         set('t-skew', '—');
         return NaN;
       });
   }
 
   // ── https 探测 ──
+  var displays = [];
+  function refreshLanguage() {
+    paintEnvironment();
+    displays.forEach(function(draw){draw()});
+    if (result.skewMs != null) set('t-skew', fmt(result.skewMs));
+    if (result.clockFailed) set('t-server',mpText('校时失败','Clock check failed'),'bad');
+    if (result.probes.length) verdict(result.skewMs == null ? NaN : result.skewMs);
+    else document.getElementById('verdict').innerHTML = tag('wait',mpText('检测中…','Checking…'));
+    document.getElementById('copy').textContent = mpText('复制结果','Copy results');
+  }
+  var languageButton = document.getElementById('mp-language');
+  var changeLanguage = languageButton.onclick;
+  languageButton.onclick = function(){ changeLanguage(); refreshLanguage() };
   function probe(t) {
     var t0 = Date.now();
     var box = document.createElement('div');
     box.className = 'row';
-    box.innerHTML = '<span class="k">' + t.label + '</span><span class="v">' + tag('wait', '探测中…') + '</span>';
+
+    var status = null;
+    var index = TARGETS.indexOf(t);
+    function draw() {
+      var label = t.tunnel ? mpText('外网入口','Remote access') : index === TARGETS.length-1 ? mpText('百度（对照）','Baidu (control)') : mpText('Cloudflare（对照）','Cloudflare (control)');
+      box.innerHTML = '<span class="k">' + label + '</span><span class="v">' + tag('wait',mpText('探测中…','Testing…')) + '</span>';
+      if (!status) return;
+      var why = status.timeout ? mpText('超时 8s','Timeout (8 s)') : status.name || mpText('失败','Failed');
+      box.lastChild.innerHTML = (status.ok ? tag('ok',mpText('通','Reachable')) : tag('bad',mpText('不通','Unreachable'))) + ' ' + status.ms + ' ms';
+      if (!status.ok) box.lastChild.appendChild(document.createTextNode(' · ' + why));
+    }
+    displays.push(draw);
+    draw();
     document.getElementById('probes').appendChild(box);
     var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
     var timer = setTimeout(function () { if (ctrl) ctrl.abort() }, 8000);
@@ -178,59 +216,62 @@ export function diagPage({ host = '', tunnelUrl = '', lanUrl = '' } = {}) {
       .then(function () {
         clearTimeout(timer);
         var ms = Date.now() - t0;
-        box.lastChild.innerHTML = tag('ok', '通') + '　' + ms + ' ms';
-        result.probes.push({ label: t.label, url: t.url, ok: true, ms: ms });
-        return true;
+        status = {ok:true,ms:ms}; draw();
+        return { label: t.label, url: t.url, ok: true, ms: ms };
       })
       .catch(function (e) {
         clearTimeout(timer);
         var ms = Date.now() - t0;
-        var why = ctrl && ctrl.signal && ctrl.signal.aborted ? '超时 8s' : (e && e.name ? e.name : '失败');
-        box.lastChild.innerHTML = tag('bad', '不通') + '　' + ms + ' ms · ' + why;
-        result.probes.push({ label: t.label, url: t.url, ok: false, ms: ms, error: why });
-        return false;
+        var why = ctrl && ctrl.signal && ctrl.signal.aborted ? mpText("超时 8s", "Timeout (8 s)") : (e && e.name ? e.name : mpText("失败", "Failed"));
+        status = {ok:false,ms:ms,timeout:ctrl && ctrl.signal.aborted,name:e && e.name}; draw();
+        return { label: t.label, url: t.url, ok: false, ms: ms, error: why };
       });
   }
 
   // ── 结论 ──
   function verdict(skew) {
     var box = document.getElementById('verdict');
-    var self = result.probes[0];
-    var controls = result.probes.slice(1);
+    var self = TARGETS[0].tunnel ? result.probes[0] : null;
+    var controls = result.probes.slice(self ? 1 : 0);
     var controlsOk = controls.filter(function (p) { return p.ok }).length;
     var httpPage = location.protocol === 'http:';
     var lines = [];
 
-    if (isFinite(skew) && Math.abs(skew) > 120000) {
-      lines.push('<b>手机时间不准</b>：比服务器' + (skew > 0 ? '快' : '慢') + ' ' + fmt(skew).replace('+', '').replace('-', '') +
-        '。这会让浏览器把所有证书判成「未生效 / 已过期」。<br>去 设置 → 日期与时间，打开「自动设置」，再打开本页一次。');
-    } else if (self && !self.ok && controlsOk > 0) {
-      lines.push('<b>只有这个插件的域名不通，其他 https 正常</b>：说明中间有人在拦这条链路 —— ' +
-        '最常见是这个 WiFi 的 DNS 劫持 / 路由器「上网保护、广告拦截、家长控制」，或运营商插页。<br>' +
-        '换个 WiFi 或用移动流量对比一下；能通就说明是那个 WiFi 的问题。');
-    } else if (self && !self.ok && controlsOk === 0) {
-      lines.push('<b>这台手机上所有 https 都不通</b>：不是本插件的问题。检查：VPN / 抓包 App / 安全软件是否在拦，' +
-        '或系统太旧根证书过期。关掉 VPN 再测一次。');
-    } else if (self && self.ok) {
-      lines.push('<b>链路是通的</b>：TLS 能建立、时间也对。刚才那次报错大概是偶发、浏览器缓存，或者用的链接已经过期（票据 3 分钟、只能用一次）。');
+    if (!isFinite(skew)) lines.push(mpText("校时失败，请检查电脑上的 DSH 是否在运行。", "Clock check failed. Make sure DSH is running on your computer."));
+    else if (Math.abs(skew) > 120000) lines.push(mpText("手机和电脑时间相差超过 2 分钟，可能影响证书验证。请开启自动校时。", "Clocks differ by over 2 minutes. Enable automatic time to avoid certificate errors."));
+    if (!self) {
+      lines.push(mpText("没有外网入口地址，未检测隧道。对照网站可达：", "No remote address. Tunnel not tested. Reachable controls: ") + controlsOk + '/' + controls.length + '。');
+    } else if (self.ok) {
+      lines.push(mpText("外网地址可达。如仍无法登录，请重新扫码。", "Remote address reachable. Scan again if sign-in fails."));
+    } else if (controlsOk) {
+      lines.push(mpText("外网入口不可达。请检查电脑上的外网开关，或换个网络再试。", "Remote address unreachable. Check remote access on your computer or switch networks."));
     } else {
-      lines.push('<span class="tag warn">信息不足</span> 再点一次「再测一次」。');
+      lines.push(mpText("所有检测地址均不可达。请检查手机网络后重试。", "No sites reachable. Check your phone network and retry."));
     }
 
     if (httpPage) {
-      lines.push('另：当前页面是 <b>http 明文</b>，浏览器必然标「不安全」，那是正常的，和证书无关。');
+      lines.push(mpText("当前连接未加密，请仅在可信网络使用。", "Unencrypted connection. Only use a trusted network."));
     }
     box.innerHTML = lines.join('<br><br>');
     result.verdict = box.textContent;
   }
 
   function run() {
+    var again = document.getElementById('again');
+    var copy = document.getElementById('copy');
+    if (again.disabled) return;
+    again.disabled = copy.disabled = true;
+    copy.textContent = mpText("复制结果", "Copy results");
+    displays = [];
     document.getElementById('probes').innerHTML = '';
-    result = { at: new Date().toISOString(), skewMs: 0, probes: [], env: {} };
-    document.getElementById('verdict').innerHTML = tag('wait', '检测中…');
+    result = { at: new Date().toISOString(), skewMs: null, probes: [], env: {} };
+    document.getElementById('verdict').innerHTML = tag('wait', mpText("检测中…", "Checking…"));
     env();
-    clock().then(function (skew) {
-      return Promise.all(TARGETS.map(probe)).then(function () { verdict(skew); report() });
+    Promise.all([clock(), Promise.all(TARGETS.map(probe))]).then(function (values) {
+      result.probes = values[1];
+      verdict(values[0]);
+      report();
+      again.disabled = copy.disabled = false;
     });
   }
 
@@ -247,9 +288,10 @@ export function diagPage({ host = '', tunnelUrl = '', lanUrl = '' } = {}) {
   document.getElementById('again').onclick = run;
   document.getElementById('copy').onclick = function () {
     var text = JSON.stringify(result, null, 2);
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).catch(function () {});
-    }
+    var button = this;
+    function manual() { window.prompt(mpText("请手动复制检测结果", "Copy the results manually"), text) }
+    if (!navigator.clipboard || !navigator.clipboard.writeText) return manual();
+    navigator.clipboard.writeText(text).then(function () { button.textContent = mpText("已复制", "Copied") }, manual);
   };
 
   run();
