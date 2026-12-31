@@ -1,6 +1,6 @@
 {
   "name": "dsh-my-phone",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "手机扫码连接电脑上的 DSH，继续对话、处理授权、接收任务提醒。支持局域网和外网连接。",
   "type": "module",
   "main": "src/index.js",
